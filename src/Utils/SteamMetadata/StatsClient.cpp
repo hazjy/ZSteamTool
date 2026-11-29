@@ -44,8 +44,12 @@ bool FetchStatSteamId(AppId_t appId, uint64_t* outSteamId) {
         }
     }
 
+    // 域名换过一次：opensteamtool.com 早已停服（回 403 或 Cloudflare 530），
+    // 现行接口在 luastools.xyz，回的就是一个 SteamID 明文。
+    // 注意这条接口只解决"噪音"：新版客户端的 Player.GetUserStats#1 一律带
+    // sha_schema，请求在 Hooks_NetPacket 里就被放行了，走不到这里。
     char url[128];
-    std::snprintf(url, sizeof(url), "https://stats.opensteamtool.com/%u", appId);
+    std::snprintf(url, sizeof(url), "https://stats.luastools.xyz/%u", appId);
 
     auto r = OSTPlatform::Http::Execute(L"GET", url);
     LOG_ACHIEVEMENT_INFO("Stats SteamID API status={} appid={}", r.status, appId);
