@@ -344,23 +344,35 @@ namespace Hooks_Package {
         // DepotLicenseGate 的落点要先过 .pdata / 可执行内存校验，不能用 INSTALL_HOOK_C
         // （那个宏拿到 FindPattern 的结果就直接 Attach）。校验不通过就只跳过这一个，
         // 其余 hook 已经装好，不影响启动。
+        //
+        // 单独开一个事务：DetourAttach 只在事务内有效（放外面会返回 4317），
+        // 而借用外层事务的话，Attach 失败会把上面已经装好的 hook 一起 abort 掉。
         if (void* gateTarget = ResolveDepotLicenseGate())
         {
             oDepotLicenseGate = reinterpret_cast<DepotLicenseGate_t>(gateTarget);
+            HOOK_BEGIN();
             if (!OSTPlatform::Detour::Attach(reinterpret_cast<void**>(&oDepotLicenseGate),
                                              reinterpret_cast<void*>(hkDepotLicenseGate)))
             {
                 LOG_PACKAGE_WARN("DepotLicenseGate detour attach 失败，按未安装处理");
                 oDepotLicenseGate = nullptr;
+                _ost_detour_transaction_ok_ = false;
             }
+            HOOK_END();
         }
     }
 
     void Uninstall() {
-        if (oDepotLicenseGate &&
-            OSTPlatform::Detour::Detach(reinterpret_cast<void**>(&oDepotLicenseGate),
-                                        reinterpret_cast<void*>(hkDepotLicenseGate)))
+        // Detach 同样只在事务内生效，单独开一个，别和上面那个互相牵连。
+        if (oDepotLicenseGate)
+        {
+            UNHOOK_BEGIN();
+            if (!OSTPlatform::Detour::Detach(reinterpret_cast<void**>(&oDepotLicenseGate),
+                                             reinterpret_cast<void*>(hkDepotLicenseGate)))
+                _ost_detour_transaction_ok_ = false;
+            UNHOOK_END();
             oDepotLicenseGate = nullptr;
+        }
 
         UNHOOK_BEGIN();
         UNINSTALL_HOOK_C(CheckAppOwnership);
