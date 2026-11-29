@@ -47,7 +47,6 @@
 |---|---|---|
 | `RecvPkt` 进程级全局缓冲无锁 | `Hooks_NetPacket.cpp:34-51` | 若回调可被多网络线程并发进入即为数据竞态（取决于 Steam 线程模型，未验证） |
 | 取码等待阻塞网络接收线程 | `Hooks_NetPacket.cpp:584,646` | 入站 147 在回调内 `wait_for(30s)`，`g_CodeFutures` 无淘汰上限 |
-| `BuildCompleteAppOverviewChange` 移除列表只增不减 | `Hooks_SteamUI.cpp:36,40-54` | 加入后被永久重复追加进 `removed_appid` |
 | `lua_addappid` 只校验密钥长度不校验 hex | `LuaConfig.cpp:219-221` | 坏密钥静默变成含 `0x00` 的密钥交给 Steam |
 | 858 处理段注释与实现矛盾 | `Hooks_NetPacket.cpp:474-487` | 注释称"legacy 非 protobuf 无 schema"，实现却 `ParseFromArray` |
 | env-less 启动器游戏静默退出 | `Pipe/` 与 `DenuvoAuth` | 第三方启动器拉起的 exe 无 `SteamAppId` → 判非游戏进程 → `DenuvoAuth::Apply` 直接 return（88500012 / error 54）；上游 PR #148 最小集已移植（`135a110`） |

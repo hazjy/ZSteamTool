@@ -40,10 +40,21 @@
 - 后果二：库里"来自您的 Steam 家庭库"横幅不跟 `CSteamApp` 的标志走。补归属身份、清 `SharedLicense` 位都试过，翻库也没有新的 `FillInAppOverview` 调用日志（`steamui.log` 全程只有启动那 4 行），说明这条渲染路径在 Steam 的新 UI 里已不由该函数提供数据。
 - 新版本的表（`1b9457…`）把两者分开了（`0x611BD0` / `0x6188C0`），换客户端后按新表走。
 
+## DepotLicenseGate：装包时的 depot 许可判定（2026-11-29 落地）
+
+- **要解决什么**：Steam 在拿到 depot 列表**之前**就逐个判断"这个用户对这个 depot 有没有许可"，没有列表时一律不通过，装出来的东西是空的（`0 mounted depots` 的来源之一）。守卫只能让调用失败、指望下一轮，实测它不会重试。
+- **做法**：拦下这个判定，`LuaConfig::HasDepot(depotId, false)` 为真就直接返回 `true`；否则原样转给原函数。落点来自签名表里的 `DepotLicenseGate` 条目。
+- **签名表来源**：`luatools/steam-monitor` 的 `pattern` 分支没有这一条；`huanyuejue/steam-monitor` 的 `main` 有（本机 `steamclient64` sha `669fa08e…`，RVA `0x9FDA30`，签名在 DLL 里唯一命中，已逐字节核对）。该表 26 条与本体表只差这一条（本体独有 `YldLoadDepotManifest`，代码里未使用）。
+- **必须自己验落点**（`Hooks_Package.cpp` 的 `ResolveDepotLicenseGate`）：表里只有 RVA 与签名，直接 `Attach` 一个错位地址会让 Steam 当场崩。五道校验：镜像头一致 → 地址落在镜像内 → `RtlLookupFunctionEntry` 命中本镜像 `.pdata` → 正好是函数入口（`BeginAddress`）→ 已提交的可执行内存。任一不过就只跳过这一个 hook，其余照装。
+- **签名为可选**：旧表没有这条时打出 info「当前签名表没有这一条，跳过安装」，行为退回装它之前的状态。
+- **本地表已补**：`<Steam>\opensteamtool\pattern\steamclient\669fa08e….toml` 追加了该条目（27 条），原件备份在工作区 `临时文件\pattern-steamclient-669fa08e….toml.bak`。表是内容寻址的缓存，镜像方日后补上同一条时重取会覆盖它。
+
 ## 库可见性：注入许可 ≠ 进库（2026-10-22 实证）
 
 - **症状**：`InitFakeLicense` 报 `adding 528 apps` 成功、`CheckAppOwnership` 也返回拥有，但库里只出现**已安装**的游戏（有 `appmanifest_*.acf`），未安装的整批缺席。
 - **机制**：库的可见性由 steamui 侧 `CSteamApp.OwnershipFlags` 决定（移除路径就是靠把它清成 `None` 把 app 摘掉的）；注入只改客户端的**许可/包**，Steam 不会替未安装的 app 主动重建 overview，标志一直是 `None`。
-- **修法（已落地）**：`Hooks_SteamUI` 补对称的「新增」通道：`QueueAdditions()` 排队 → `CSteamUIAppControllerRunFrame` 每帧 ≤64 个 → 对 `GetAppByID(id,false)` **已存在**的 app：清 `LicenseLocked`、补 `OwnsLicense|LicensePermanent`、还原 `PurchasedTime`、`MarkAppChange(AppInfoOrConfig)`；`FillInAppOverview` 内也做同一套补写（原来只设 `PurchasedTime`）。实现收在 `ApplyFakeOwnership()`。
+- **修法（已落地）**：`Hooks_SteamUI` 补对称的「新增」通道：`QueueAdditions()` 排队 → `CSteamUIAppControllerRunFrame` 每帧 ≤64 个 → 对 `GetAppByID(id,false)` **已存在**的 app：清 `LicenseLocked`、补 `OwnsLicense|LicensePermanent`、还原 `PurchasedTime`、`MarkAppChange(AddedOrCreated)`；`FillInAppOverview` 内也做同一套补写（原来只设 `PurchasedTime`）。实现收在 `ApplyFakeOwnership()`。
 - **硬约束：绝不 `GetAppByID(id, true)`**：会造出没有 appinfo 的空壳 `CSteamApp`，正是 1.2.0 修过的未初始化断言 dump 来源；查不到就跳过并计数（`DepotKeySet` 里多数是 depot id，本就查不到，属正常）。
 - **验证判据**：`steamui.log` 有 `QueueAdditions: N id(s) queued` 且 pending 归零；`pics.log` 出现原先缺席的 appid（已进入客户端"拥有"集合）；`package.log` 出现成批 `Marking app … as owned`。
+- **变更类型必须是 `AddedOrCreated`，不能用 `AppInfoOrConfig`**（2026-11-27 huanyuejue `4712e06` 实测）：前者是"这个 app 刚出现"的语义，Steam 收到后会把它当新条目建进库里；后者只更新已有条目，新入库的未安装 app 因此一直刷不出来。
+- **`removed_appid` 补完必须清空**（同一提交）：`BuildCompleteAppOverviewChange` 把下架 id 补进快照后若不清，之后每次全量重建都带着"有东西被移除"的标记，Steam 会忽略同批里新增的条目 —— 表现为删过 lua 之后新入库的游戏不刷新，只有重启才看得到。清空只在该批真补成时做（`pChange` 非空且加字段的函数已解析到），否则留着等下次重建。

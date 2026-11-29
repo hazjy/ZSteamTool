@@ -3,9 +3,14 @@
 #include "Hooks_SteamUI.h"
 #include "dllmain.h"
 #include "Utils/HookSupport/VehCommon.h"
+#include "Utils/SteamMetadata/PatternLoader.h"
+#include "OSTPlatform/include/Memory.h"
+#include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <windows.h>
 
 namespace {
     RESOLVE_FUNC(CUtlMemoryGrow,               void*, CUtlVector<AppId_t>*, int);
@@ -34,6 +39,103 @@ namespace {
     // 记录写下后不再改动 —— 漏记会让整套共享修复失效，宁可留着多余的。
     std::mutex g_familySharedOwnersMutex;
     std::unordered_map<AppId_t, AccountID_t> g_familySharedOwners;
+
+    // ── DepotLicenseGate ────────────────────────────────────────────────────
+    // Steam 在拿到 depot 列表之前就会逐个判断"这个用户对这个 depot 有没有许可"，
+    // 没有列表时一律不通过，装出来的东西是空的（这正是 0 mounted depots 的来源之一）。
+    // 这里拦下这个判断：lua 里配过的 depot 直接放行。
+    //
+    // 地址来自签名表（按 steamclient 的 sha256 分版本），但表里只有 RVA 与一段唯一
+    // 签名，所以落点必须自己再验一遍 —— 直接 Attach 一个错位地址会让 Steam 当场崩：
+    //   镜像头一致 → 落在镜像内 → .pdata 有对应函数项 → 正好是函数入口 → 可执行内存。
+    void* ResolveDepotLicenseGate()
+    {
+        const auto module = client_hModule;
+        if (!module) return nullptr;
+
+        const auto image = OSTPlatform::Memory::GetModuleImage(module);
+        if (!image || !image->base || image->size < sizeof(IMAGE_DOS_HEADER)) return nullptr;
+
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image->base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0) return nullptr;
+
+        const size_t ntOffset = static_cast<size_t>(dos->e_lfanew);
+        if (ntOffset > image->size || sizeof(IMAGE_NT_HEADERS64) > image->size - ntOffset) return nullptr;
+
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image->base + ntOffset);
+        if (nt->Signature != IMAGE_NT_SIGNATURE ||
+            nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+            nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+            nt->OptionalHeader.SizeOfImage > image->size)
+        {
+            LOG_PACKAGE_WARN("DepotLicenseGate: 镜像头不匹配，拒绝使用这份表的 RVA");
+            return nullptr;
+        }
+
+        auto* candidate = static_cast<uint8_t*>(PatternLoader::FindPattern(module, "DepotLicenseGate"));
+        if (!candidate)
+        {
+            // 旧版签名表里没有这一条属于正常情况：hook 装不上，行为退回装它之前的状态
+            // （照旧逐个判断 depot 许可，只是不会提前放行）。
+            LOG_PACKAGE_INFO("DepotLicenseGate: 当前签名表没有这一条，跳过安装");
+            return nullptr;
+        }
+
+        const uintptr_t base = reinterpret_cast<uintptr_t>(image->base);
+        const uintptr_t address = reinterpret_cast<uintptr_t>(candidate);
+        const uintptr_t imageSize = nt->OptionalHeader.SizeOfImage;
+        if (address < base || address - base >= imageSize)
+        {
+            LOG_PACKAGE_WARN("DepotLicenseGate: 签名结果 0x{:X} 落在镜像之外", address);
+            return nullptr;
+        }
+
+        DWORD64 unwindImageBase = 0;
+        PRUNTIME_FUNCTION runtimeFunction = RtlLookupFunctionEntry(
+            static_cast<DWORD64>(address), &unwindImageBase, nullptr);
+        if (!runtimeFunction || unwindImageBase != static_cast<DWORD64>(base))
+        {
+            LOG_PACKAGE_WARN("DepotLicenseGate: 0x{:X} 不在本镜像的 .pdata 里", address);
+            return nullptr;
+        }
+        if (runtimeFunction->BeginAddress >= imageSize ||
+            runtimeFunction->EndAddress <= runtimeFunction->BeginAddress ||
+            runtimeFunction->EndAddress > imageSize)
+        {
+            LOG_PACKAGE_WARN("DepotLicenseGate: .pdata 覆盖范围越出镜像");
+            return nullptr;
+        }
+        if (address != base + runtimeFunction->BeginAddress)
+        {
+            LOG_PACKAGE_WARN("DepotLicenseGate: 0x{:X} 不是函数入口（函数从 0x{:X} 开始）",
+                             address, base + runtimeFunction->BeginAddress);
+            return nullptr;
+        }
+
+        MEMORY_BASIC_INFORMATION mbi{};
+        constexpr DWORD kExecutable = PAGE_EXECUTE | PAGE_EXECUTE_READ |
+                                      PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (!VirtualQuery(candidate, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+            (mbi.Protect & kExecutable) == 0)
+        {
+            LOG_PACKAGE_WARN("DepotLicenseGate: 0x{:X} 不是已提交的可执行内存", address);
+            return nullptr;
+        }
+
+        LOG_PACKAGE_INFO("DepotLicenseGate: 落点 0x{:X}（RVA 0x{:X}）通过全部校验", address, address - base);
+        return candidate;
+    }
+
+    HOOK_FUNC(DepotLicenseGate, bool, void* pUser, AppId_t depotId, AppId_t appId)
+    {
+        if (depotId != 0 && LuaConfig::HasDepot(depotId, false)) {
+            static std::atomic<uint32_t> logged{0};
+            if (logged.fetch_add(1) < 16)
+                LOG_PACKAGE_INFO("DepotLicenseGate: 放行 lua 里配过的 depot {}（app {}）", depotId, appId);
+            return true;
+        }
+        return oDepotLicenseGate(pUser, depotId, appId);
+    }
 
     bool HasFamilySharedOwner(AppId_t appId) {
         std::lock_guard<std::mutex> lock(g_familySharedOwnersMutex);
@@ -238,9 +340,28 @@ namespace Hooks_Package {
         HOOK_BEGIN();
         INSTALL_HOOK_C(CheckAppOwnership);
         HOOK_END();
+
+        // DepotLicenseGate 的落点要先过 .pdata / 可执行内存校验，不能用 INSTALL_HOOK_C
+        // （那个宏拿到 FindPattern 的结果就直接 Attach）。校验不通过就只跳过这一个，
+        // 其余 hook 已经装好，不影响启动。
+        if (void* gateTarget = ResolveDepotLicenseGate())
+        {
+            oDepotLicenseGate = reinterpret_cast<DepotLicenseGate_t>(gateTarget);
+            if (!OSTPlatform::Detour::Attach(reinterpret_cast<void**>(&oDepotLicenseGate),
+                                             reinterpret_cast<void*>(hkDepotLicenseGate)))
+            {
+                LOG_PACKAGE_WARN("DepotLicenseGate detour attach 失败，按未安装处理");
+                oDepotLicenseGate = nullptr;
+            }
+        }
     }
 
     void Uninstall() {
+        if (oDepotLicenseGate &&
+            OSTPlatform::Detour::Detach(reinterpret_cast<void**>(&oDepotLicenseGate),
+                                        reinterpret_cast<void*>(hkDepotLicenseGate)))
+            oDepotLicenseGate = nullptr;
+
         UNHOOK_BEGIN();
         UNINSTALL_HOOK_C(CheckAppOwnership);
         UNHOOK_END();
