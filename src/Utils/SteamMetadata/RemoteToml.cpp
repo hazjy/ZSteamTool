@@ -16,13 +16,18 @@ namespace RemoteToml {
 namespace {
     // Built-in mirror chain, tried in order. Used when [remote] url_template is unset.
     // Mirrors are independent repos/hosts (not just CDN copies of one repo).
-    // Order matters: the first entry is the one that actually resolves today, and every
-    // component pays the timeout of each dead mirror ahead of it. Keep a source that is
-    // confirmed reachable first; the rest stay as fallbacks.
+    // Order matters: every component pays the timeout of each dead mirror ahead of it,
+    // so a source that cannot be reached here only costs startup time.
     constexpr const char* kDefaultTemplates[] = {
+        // huanyuejue 的表最全（比 luatools 多 DepotLicenseGate，2026-11-29 实测），放首位。
+        // 它自己维护解析器，客户端更新后通常先于 luatools 补表。
+        // 布局与 luatools 不同：channel 不是分支名，而是 main 下的目录（分支固定 main）。
+        "https://raw.githubusercontent.com/huanyuejue/steam-monitor/main/{channel}/{component}/{sha256}.toml",
+        // 本机 raw.githubusercontent.com 常被 TLS 层拦（SSL connection could not be
+        // established），走代理前缀是实测唯一能取到 huanyuejue 表的路径。
+        "https://gh-proxy.com/https://raw.githubusercontent.com/huanyuejue/steam-monitor/main/{channel}/{component}/{sha256}.toml",
+        // luatools 是自动跟踪的上游，覆盖面广但缺新增条目；降到第二梯队。
         "https://git.lua.tools/luatools/steam-monitor/raw/branch/{channel}/{component}/{sha256}.toml",
-        // Second live source: luatools is the auto-tracking mirror; mmxlyo is the active
-        // fork's own table repo (verified still updating, 2026-10-14).
         "https://raw.githubusercontent.com/mmxlyo/steam-monitor/{channel}/{component}/{sha256}.toml",
         "https://raw.githubusercontent.com/OpenSteam001/steam-monitor/{channel}/{component}/{sha256}.toml",
         "https://cdn.jsdelivr.net/gh/OpenSteam001/steam-monitor@{channel}/{component}/{sha256}.toml",
