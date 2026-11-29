@@ -96,8 +96,10 @@ namespace
             oMarkAppChange(g_pAppChangeSource, appId, EAppChangeFlags::AddedOrCreated);
             ++pushed;
         }
-        LOG_STEAMUI_DEBUG("RunFrame: pushed {} app(s) into the library overview ({} not in appinfo, {} pending)",
-                          pushed, unknown, remaining);
+        // INFO 而非 DEBUG：这条是"库刷新到底有没有发生"的唯一痕迹，
+        // 排查"入库后库里不出现"时默认的 info 级别就该看得到。
+        LOG_STEAMUI_INFO("RunFrame: pushed {} app(s) into the library overview ({} not in appinfo, {} pending)",
+                         pushed, unknown, remaining);
     }
 
     // Apps to drop from the library: queued off-thread, marked on the UI thread.
@@ -124,8 +126,8 @@ namespace
             for (AppId_t appId : g_removedAppIds){
                 oRepeatedFieldUint32_Add(field, &appId);
             }
-            LOG_STEAMUI_DEBUG("BuildCompleteAppOverviewChange: appended and cleared {} removed_appid entries",
-                              g_removedAppIds.size());
+            LOG_STEAMUI_INFO("BuildCompleteAppOverviewChange: appended and cleared {} removed_appid entries",
+                             g_removedAppIds.size());
             g_removedAppIds.clear();
         }
     }
@@ -232,7 +234,7 @@ namespace Hooks_SteamUI
             std::erase(g_pendingRemovals, id);
             g_removedAppIds.erase(id);
         }
-        LOG_STEAMUI_DEBUG("QueueAdditions: {} id(s) queued, {} pending",
-                          appIds.size(), g_pendingAdditions.size());
+        LOG_STEAMUI_INFO("QueueAdditions: {} id(s) queued, {} pending",
+                         appIds.size(), g_pendingAdditions.size());
     }
 }
