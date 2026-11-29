@@ -21,6 +21,11 @@ namespace {
     void* g_steamEngine = nullptr;
     CAPTURE_THIS_FUNC(GetAppDataFromAppInfo,  int64,        g_pCAppInfoCache, void*, AppId_t, const char*, uint8*, int32);
 
+    // 最近一次 SpawnProcess 记下的游戏 appid。启动游戏这件事只发生一次，那一刻拿到的
+    // 值一定是对的；之后靠 GetAppIDForCurrentPipe 现查，带壳的 D 加密游戏在验票阶段
+    // 管道还没建好会返回 0，调用方据此跳过处理就再也补不上了（无窗口卡住的成因）。
+    std::atomic<AppId_t> g_launchedAppId{0};
+
     // ── Route A 实验（2026-10-16）：客户端侧 appid 洗白 ───────────────────────
     // 背景（实测）：`k_EMsgClientMMSCreateLobby` 的 `#1` **由 steamclient 按"这个进程
     // 属于哪个应用"填入**，既不看游戏在库内/库外，也不看游戏进程的 SteamAppId 环境变量
@@ -203,6 +208,10 @@ namespace {
         const char* cmdLine = VehCommon::GetArg<const char*>(ctx, 3);
         const char* exePath = VehCommon::GetArg<const char*>(ctx, 2);
 
+        // 每次启动都记下 appid，供 ResolveAppId 在管道查不到时兜底。
+        if (appId != 0 && appId != k_uAppIdInvalid)
+            g_launchedAppId.store(appId, std::memory_order_relaxed);
+
         if (cmdLine && strstr(cmdLine, "-onlinefix"))
         {
             g_OnlineFixRealAppId = appId;
@@ -333,6 +342,8 @@ namespace Hooks_Misc {
     void Install() {
         RESOLVE_C(CUtlBufferEnsureCapacity);
 
+        g_launchedAppId.store(0, std::memory_order_relaxed);
+
         ARM_CAPTURE_C(GetAppDataFromAppInfo);
 
         ARM_INT3_C(SpawnProcess, true, &OnSpawnProcessHit, nullptr);
@@ -347,6 +358,8 @@ namespace Hooks_Misc {
 
     void Uninstall() {
         g_OnlineFixWatcherStop = true;
+        // 热重载后要重新记录，避免沿用上一轮启动的 appid。
+        g_launchedAppId.store(0, std::memory_order_relaxed);
         UNHOOK_BEGIN();
         UNINSTALL_HOOK(BuildSpawnEnvBlock);
         UNINSTALL_HOOK(OptedInMask);
@@ -404,7 +417,14 @@ namespace Hooks_Misc {
     
     AppId_t ResolveAppId() {
         if (g_OnlineFixRealAppId) return g_OnlineFixRealAppId;
-        return GetAppIDForCurrentPipeWrap();
+
+        const AppId_t piped = GetAppIDForCurrentPipeWrap();
+        if (piped != 0) return piped;
+
+        // 管道查不到时退回启动时记下的 appid。带壳的 D 加密游戏在验票阶段可能还没
+        // 建立起可用的管道映射，现查拿到 0，调用方（IPC/网络层那些 HasDepot 判断）
+        // 就会跳过全部处理，票据请求也接不住 → 有进程没窗口。
+        return g_launchedAppId.load(std::memory_order_relaxed);
     }
 
     bool IsOnlineFixActive() {
