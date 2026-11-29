@@ -90,7 +90,10 @@ namespace
                 continue;
             }
             ApplyFakeOwnership(pApp, appId);
-            oMarkAppChange(g_pAppChangeSource, appId, EAppChangeFlags::AppInfoOrConfig);
+            // AddedOrCreated 而不是 AppInfoOrConfig：前者是"这个 app 刚出现"的语义，
+            // Steam 收到后会把它当新条目建进库里；后者只更新已有条目，新入库的
+            // 未安装 app 因此一直刷不出来（2026-11-27 huanyuejue 4712e06 实测）。
+            oMarkAppChange(g_pAppChangeSource, appId, EAppChangeFlags::AddedOrCreated);
             ++pushed;
         }
         LOG_STEAMUI_DEBUG("RunFrame: pushed {} app(s) into the library overview ({} not in appinfo, {} pending)",
@@ -100,21 +103,30 @@ namespace
     // Apps to drop from the library: queued off-thread, marked on the UI thread.
     // (state declared above — shared by the addition path)
 
-    // A full rebuild never lists removed_appid for apps still in the map
-    // so re-assert our set after the snapshot is built.
+    // 全量重建时 Steam 只列当前还在库里的条目，不会带 removed_appid，所以要把
+    // 我们自己记下的下架 id 补进去，否则它们会重新冒出来。
+    // 补完必须清空：这些 id 的 OwnershipFlags 已经是 None，后续重建本来就不会把
+    // 它们算进来；攒着只会让每一批变更都带上"有东西被移除"的标记，Steam 于是
+    // 忽略同批里新增的条目 —— 表现为删过 lua 之后新入库的游戏不刷新（只有重启
+    // 才看得到）。2026-11-27 huanyuejue 4712e06 实测。
     HOOK_FUNC(BuildCompleteAppOverviewChange, void, void *pController,
               CAppOverview_Change *pChange, void *optionalCallbackSlot)
     {
         oBuildCompleteAppOverviewChange(pController, pChange, optionalCallbackSlot);
         std::lock_guard<std::mutex> lock(g_removalMutex);
-        if (pChange && !g_removedAppIds.empty() && oRepeatedFieldUint32_Add)
+        if (g_removedAppIds.empty()) return;
+
+        // 只有真补进去了才清空：这次没补成（pChange 为空、或加字段的函数没解析到）
+        // 就留着等下一次重建。补成功之后 Steam 已按这批 id 处理过移除。
+        if (pChange && oRepeatedFieldUint32_Add)
         {
             auto* field = pChange->mutable_removed_appid();
             for (AppId_t appId : g_removedAppIds){
                 oRepeatedFieldUint32_Add(field, &appId);
             }
-            LOG_STEAMUI_DEBUG("BuildCompleteAppOverviewChange: appended {} removed_appid entries",
+            LOG_STEAMUI_DEBUG("BuildCompleteAppOverviewChange: appended and cleared {} removed_appid entries",
                               g_removedAppIds.size());
+            g_removedAppIds.clear();
         }
     }
 
@@ -181,6 +193,13 @@ namespace Hooks_SteamUI
 
     void Uninstall()
     {
+        // 队列里的内容只对下一轮界面线程有效，换一份 hook 之后不该再留着。
+        {
+            std::lock_guard<std::mutex> lock(g_removalMutex);
+            g_pendingAdditions.clear();
+            g_pendingRemovals.clear();
+            g_removedAppIds.clear();
+        }
         UNHOOK_BEGIN();
         UNINSTALL_HOOK(FillInAppOverview);
         UNINSTALL_HOOK(BuildCompleteAppOverviewChange);
