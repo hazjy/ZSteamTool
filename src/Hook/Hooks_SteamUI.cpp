@@ -5,8 +5,10 @@
 #include "dllmain.h"
 #include "steam_messages.pb.h"
 #include "Utils/HookSupport/VehCommon.h"
-#include <mutex>
 #include <algorithm>
+#include <chrono>
+#include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -61,6 +63,11 @@ namespace
     std::vector<AppId_t> g_pendingRemovals;
     std::unordered_set<AppId_t> g_removedAppIds;
     std::vector<AppId_t> g_pendingAdditions;
+    // 每个待补 app 第一次查不到的时间。注入发生在启动第 5 秒左右，那会儿
+    // appinfo 还没装完，CSteamApp 表是空的 —— 查不到属于正常现象，不能当成
+    // "这个 id 不是 app" 直接丢。给它一段宽限期，过了才放弃并留 WARN。
+    std::unordered_map<AppId_t, std::chrono::steady_clock::time_point> g_additionFirstSeen;
+    constexpr auto kAdditionGracePeriod = std::chrono::seconds(30);
     // 每帧最多推这么多，避免一次注入几百个 app 把 UI 卡住。
     constexpr size_t kMaxAdditionsPerFrame = 64;
 
@@ -77,8 +84,10 @@ namespace
             remaining = g_pendingAdditions.size();
         }
 
+        const auto now = std::chrono::steady_clock::now();
         size_t pushed = 0;
-        size_t unknown = 0;
+        size_t retry = 0;
+        size_t gaveUp = 0;
         for (AppId_t appId : batch)
         {
             // 只处理 steamui 已经认识的 app（CSteamApp 表由 appinfo 建立）。
@@ -86,8 +95,39 @@ namespace
             CSteamApp* pApp = oGetAppByID(g_pController, appId, false);
             if (!pApp)
             {
-                ++unknown;
+                // 查不到有两种：appinfo 还没装完（注入发生在启动第 5 秒，那会儿表是空的），
+                // 或者这个 id 根本不是 app（DepotKeySet 里大部分是纯 depot id）。
+                // 不能一律丢弃 —— 整批丢掉的后果是补充通道静默失效。给一段宽限期，
+                // 期间重新排队；超时才放弃并留一条 WARN，事后能查。
+                std::lock_guard<std::mutex> lock(g_removalMutex);
+                const auto it = g_additionFirstSeen.find(appId);
+                if (it == g_additionFirstSeen.end())
+                {
+                    g_additionFirstSeen.emplace(appId, now);
+                    g_pendingAdditions.push_back(appId);
+                    ++retry;
+                }
+                else if (now - it->second < kAdditionGracePeriod)
+                {
+                    g_pendingAdditions.push_back(appId);
+                    ++retry;
+                }
+                else
+                {
+                    LOG_STEAMUI_WARN("RunFrame: appId {} still not in appinfo after {}s, giving up "
+                                     "(not an app id, or appinfo never loaded it)",
+                                     appId,
+                                     std::chrono::duration_cast<std::chrono::seconds>(
+                                         now - it->second).count());
+                    g_additionFirstSeen.erase(it);
+                    ++gaveUp;
+                }
                 continue;
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(g_removalMutex);
+                g_additionFirstSeen.erase(appId);
             }
             ApplyFakeOwnership(pApp, appId);
             // AddedOrCreated 而不是 AppInfoOrConfig：前者是"这个 app 刚出现"的语义，
@@ -96,10 +136,21 @@ namespace
             oMarkAppChange(g_pAppChangeSource, appId, EAppChangeFlags::AddedOrCreated);
             ++pushed;
         }
-        // INFO 而非 DEBUG：这条是"库刷新到底有没有发生"的唯一痕迹，
-        // 排查"入库后库里不出现"时默认的 info 级别就该看得到。
-        LOG_STEAMUI_INFO("RunFrame: pushed {} app(s) into the library overview ({} not in appinfo, {} pending)",
-                         pushed, unknown, remaining);
+
+        remaining = 0;
+        {
+            std::lock_guard<std::mutex> lock(g_removalMutex);
+            remaining = g_pendingAdditions.size();
+        }
+
+        // 有动作才打（这里每帧都可能被调到，全空时不能刷屏）。
+        if (pushed || gaveUp)
+            LOG_STEAMUI_INFO("RunFrame: pushed {} app(s) into the library overview "
+                             "({} queued for retry, {} gave up, {} pending)",
+                             pushed, retry, gaveUp, remaining);
+        else if (retry)
+            LOG_STEAMUI_DEBUG("RunFrame: appinfo not ready, {} app(s) queued for retry ({} pending)",
+                              retry, remaining);
     }
 
     // Apps to drop from the library: queued off-thread, marked on the UI thread.
@@ -201,6 +252,7 @@ namespace Hooks_SteamUI
             g_pendingAdditions.clear();
             g_pendingRemovals.clear();
             g_removedAppIds.clear();
+            g_additionFirstSeen.clear();
         }
         UNHOOK_BEGIN();
         UNINSTALL_HOOK(FillInAppOverview);
@@ -230,6 +282,8 @@ namespace Hooks_SteamUI
         {
             if (std::ranges::find(g_pendingAdditions, id) == g_pendingAdditions.end())
                 g_pendingAdditions.push_back(id);
+            // 重新排队 = 重新开始计时（例如用户紧接着又改了一次 lua）。
+            g_additionFirstSeen.erase(id);
             // 同一个 app 刚被排队移除又被加回来：移除作废。
             std::erase(g_pendingRemovals, id);
             g_removedAppIds.erase(id);
