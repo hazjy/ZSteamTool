@@ -2,7 +2,7 @@
 
 > 何时读：改 Denuvo 授权窗口、票据身份与票源、排查 D 加密游戏启动失败或存档跑错账号时。
 > 管什么：Denuvo 侧校验面、内核三条供给通道与全部介入点、授权窗口与 eticket 时效、身份模式、决策矩阵、失败码、未证边界。
-> 不写什么：模块划分见 `DEV-NOTES.md` §2；GUI 侧 `.ost` 导入导出与 `[denuvo] mode` 读写实现见 `OSTGUI/docs/dev/REF-授权与Denuvo.md`。
+> 不写什么：模块划分见 `DEV-NOTES.md` §2；GUI 侧 `.ost` 导入导出与 `[denuvo] mode` 读写实现见 `OpenSteamToolGUI/docs/dev/REF-授权与Denuvo.md`。
 
 证据等级：**[码]** 本仓库代码可核对　**[测]** 有实测或既有文档结论　**[推]** 机制推断，无报文级证据。
 行号基准：v1.2.2（`c4b82f1`）源码，2026-11-28 核对；引用以函数名为准，行号会随改动漂移。
