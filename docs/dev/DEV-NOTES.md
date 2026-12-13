@@ -7,8 +7,8 @@
 ## 1. 项目概览
 
 - 注入 Steam 客户端的解锁内核（三件 DLL），供 OSTGUI 的 `SteamDllService` 注入 / 卸载。内核只改 Steam 侧（许可、票据、网络包、库），不进游戏进程。
-- 代码来源：上游 OpenSteamTool `2a08b0b` + BetterSteamTools `c7b435f` 主体对齐 + 本地补丁；GPL-3.0，署名见 `LICENSE` / `NOTICE`。
-- 对外只发 `README.md`、`docs/changelog/`、`NOTICE`；本目录供开发与接手用。
+- 代码来源：上游 OpenSteamTool `2a08b0b` + BetterSteamTools `c7b435f` 主体对齐 + 本地补丁；GPL-3.0，署名见 `LICENSE` / `THIRD-PARTY-NOTICES.md`。
+- 对外只发 `README.md`、`docs/changelog/`、`THIRD-PARTY-NOTICES.md`；本目录供开发与接手用。
 
 ## 2. 模块 → 代码位置
 

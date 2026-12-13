@@ -38,8 +38,9 @@ ZSteamTool 是一个注入 Steam 客户端的内核（三个 DLL），用来解�
 |---|---|---|
 | [OpenSteamTool](https://github.com/OpenSteam001/OpenSteamTool) | 原始上游，本仓库的代码起点 | `2a08b0b` |
 | [BetterSteamTools](https://github.com/madoiscool/BetterSteamTools) | 同源 fork，主体改动已对齐并入 | `c7b435f` |
+| [huanyuejue/OpenSteamTool](https://github.com/huanyuejue/OpenSteamTool) | 切号授权的整票持久化与 eticket 采集取自这里 | `f09a397` |
 
-- 许可证与版权归属见 [`LICENSE`](LICENSE) 与 [`NOTICE`](NOTICE)；
+- 许可证与版权归属见 [`LICENSE`](LICENSE) 与 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)；
 - 改了哪些地方、后续如何跟上上游：**见本仓库的 git 提交信息**（每个适配 / 移植提交都写明依据）；
 - 上游原始文档与技术说明不在本仓库，需要时直接从上游仓库读取。
 
@@ -95,7 +96,7 @@ ZSteamTool 是一个注入 Steam 客户端的内核（三个 DLL），用来解�
 - 它的实现**按特征码 hook `steamclient64.dll`**，Steam 客户端大更新后可能失效；原作者不会再有修复 → 需**用上面的源码自行构建**（MIT 许可，`cmake -B build -G "Visual Studio 17 2022" -A x64` → `build/Release/cloud_redirect.dll`）。
 - 本项目**不附带**任何 `cloud_redirect.dll` 副本。自备 DLL 时请留意来源：第三方改版可能改了行为（例如把重定向实现到别的通道），与上面保真源码构建出来的**不等价**；要原版行为就用保真源码自建。
 
-许可证与版权归属见 [`NOTICE`](NOTICE)。
+许可证与版权归属见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
 
 ## 构建
 
