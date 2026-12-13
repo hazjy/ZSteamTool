@@ -113,15 +113,19 @@ namespace {
              }
  
              // 三样各自独立写入：失败的那项只影响下次切号能不能用，不破坏现有数据。
+             // eticket 缺失不算失败：不少标题根本不请求它（红色沙漠整场没有 5526/5527），
+             // 这类标题库里没有 eticket 是正常状态，不该每次启动都报一条 incomplete。
+             const bool hasEticket = !eTicket.empty();
              const bool appOk = AppTicket::WriteAppOwnershipTicket(appId, appTicket);
              const bool idOk  = AppTicket::WriteSteamID(appId, steamId);
-             const bool eOk   = !eTicket.empty() && AppTicket::WriteEncryptedTicket(appId, eTicket);
- 
-             LOG_PIPE_INFO("DenuvoAuth: persisted authorization appid={} steamid={} appticket={}({}) eticket={}({})",
-                           appId, steamId, appTicket.size(), appOk, eTicket.size(), eOk);
-             if (!appOk || !idOk || !eOk) {
-                 LOG_PIPE_WARN("DenuvoAuth: persist incomplete appid={} app={} e={} id={}",
-                               appId, appOk, eOk, idOk);
+             const bool eOk   = hasEticket && AppTicket::WriteEncryptedTicket(appId, eTicket);
+
+             LOG_PIPE_INFO("DenuvoAuth: persisted authorization appid={} steamid={} appticket={}({}) eticket={}",
+                           appId, steamId, appTicket.size(), appOk,
+                           hasEticket ? std::format("{}({})", eTicket.size(), eOk) : std::string("absent"));
+             if (!appOk || !idOk || (hasEticket && !eOk)) {
+                 LOG_PIPE_WARN("DenuvoAuth: persist incomplete appid={} app={} id={} eticket={}",
+                               appId, appOk, idOk, hasEticket ? eOk : true);
              }
          }
     };
