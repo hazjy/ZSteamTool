@@ -527,11 +527,24 @@ namespace Hooks_NetPacket_OwnershipTicket {
         // a real Valve-signed ticket. Persist it into the credential store, otherwise
         // switching to another account leaves the store empty and the auth window has
         // nothing to serve but a forged ticket (88500000).
+        // HasDepot 默认 checkOwned=true 会把 Steam 认自己拥有的 app 排掉（MarkOwned
+        // 之后返回 false），真拥有账号启动反而不落票，与上面注释写的 genuine
+        // (owned / family-shared) session 相反；传 false，只问「该 app 是否在 lua 里」。
+        // 也不再用 HasValidLicense 复核：858 回 eresult==OK 本身就是服务端对「这条许可
+        // 有效」的权威判定，本地两套集合只是它的影子，拿影子复核权威会误伤。
         if (resp.eresult() == k_EResultOK) {
-            if (resp.has_ticket() && !resp.ticket().empty() &&
-                LuaConfig::HasDepot(resp.app_id()) && Hooks_Package::HasValidLicense(resp.app_id())) {
+            const bool tracked  = LuaConfig::HasDepot(resp.app_id(), false);
+            const bool hasBytes = resp.has_ticket() && !resp.ticket().empty();
+            if (hasBytes && tracked) {
                 const std::vector<uint8_t> bytes(resp.ticket().begin(), resp.ticket().end());
+                LOG_NETPACKET_INFO(
+                    "OwnershipTicketResponse[858]: appid={} OK ticket {} bytes tracked={} HasValidLicense={} -> capturing",
+                    resp.app_id(), bytes.size(), tracked, Hooks_Package::HasValidLicense(resp.app_id()));
                 AppTicket::CaptureServerAppTicket(resp.app_id(), bytes);
+            } else {
+                LOG_NETPACKET_WARN(
+                    "OwnershipTicketResponse[858]: appid={} OK but not captured (hasBytes={} tracked={})",
+                    resp.app_id(), hasBytes, tracked);
             }
             return;
         }

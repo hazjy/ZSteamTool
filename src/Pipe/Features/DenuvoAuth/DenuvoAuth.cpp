@@ -1,17 +1,15 @@
 #include "Pipe/Features/DenuvoAuth/DenuvoAuth.h"
 
-#include "Pipe/Features/DenuvoAuth/ProtectionScan.h"
-#include "Hook/Hooks_Package.h"
-#include "Utils/Logging/Log.h"
-#include "Utils/Tickets/AppTicket.h"
-#include "Utils/Config/Config.h"
-#include "Utils/Config/LuaConfig.h"
-#include "OSTPlatform/include/SteamCredentialStore.h"
-
-#include <cwctype>
-#include <optional>
-#include <string_view>
-#include <unordered_map>
+ #include "Hook/Hooks_Decryption.h"
+ #include "Pipe/Features/DenuvoAuth/ProtectionScan.h"
+ #include "Utils/Logging/Log.h"
+ #include "Utils/Tickets/AppTicket.h"
+ #include "Utils/Config/LuaConfig.h"
+ 
+ #include <cstring>
+ #include <optional>
+ #include <unordered_map>
+ #include <vector>
 
 namespace PipeManager::DenuvoAuth {
 namespace {
@@ -31,45 +29,6 @@ namespace {
         case Stage::EndAuthorization: return "EndAuthorization";
         }
         return "?";
-    }
-
-    bool EqualsUniverseName(std::wstring_view lhs, std::wstring_view rhs) {
-        if (lhs.size() != rhs.size()) return false;
-
-        for (size_t i = 0; i < lhs.size(); ++i) {
-            if (std::towlower(lhs[i]) != std::towlower(rhs[i])) return false;
-        }
-
-        return true;
-    }
-
-    EUniverse ParseUniverse(std::wstring_view universe) {
-        if (EqualsUniverseName(universe, L"Public")) return k_EUniversePublic;
-        if (EqualsUniverseName(universe, L"Beta")) return k_EUniverseBeta;
-        if (EqualsUniverseName(universe, L"Internal")) return k_EUniverseInternal;
-        if (EqualsUniverseName(universe, L"Dev")) return k_EUniverseDev;
-        return k_EUniverseInvalid;
-    }
-
-    std::optional<uint64> GetCurrentSteamIdForDenuvoAuth() {
-        uint32 accountId = 0;
-        std::wstring universeName;
-        const auto status = OSTPlatform::SteamCredentialStore::GetActiveUser(accountId, universeName);
-        if (status != OSTPlatform::SteamCredentialStore::Status::Ok) {
-            LOG_PIPE_WARN("DenuvoAuth: active Steam user unavailable ({})",
-                           OSTPlatform::SteamCredentialStore::ToString(status));
-            return std::nullopt;
-        }
-
-        const EUniverse universe = ParseUniverse(universeName);
-        if (universe == k_EUniverseInvalid) {
-            LOG_PIPE_WARN("DenuvoAuth: active Steam user has unsupported universe");
-            return std::nullopt;
-        }
-
-        CSteamID steamId;
-        steamId.Set(accountId, universe, k_EAccountTypeIndividual);
-        return steamId.ConvertToUint64();
     }
 
     struct ProcessAuth {
@@ -107,16 +66,15 @@ namespace {
                 handshakeCount >= kEndDenuvoVerificationHandshake) {
                 stage = Stage::EndAuthorization;
                 LOG_PIPE_INFO("DenuvoAuth: authorization window ended {}", this->DebugString());
-                // [本地补丁 2026-09-13] 单写者：normal 模式下不再把“当时登录的账号”
-                // 写进凭证库 —— 那是身份漂移的第二个来源（同一台机器换个账号登录，
-                // 下次启动游戏看到的 SteamID 就变了，用户数据随之换目录）。
-                // 身份的唯一来源 = 导入的票据本身；compat 保留 BST 行为。
-                if (Config::GetDenuvoMode() == Config::DenuvoMode::Compat &&
-                    Hooks_Package::HasValidLicense(authorizedAppId)) {
-                    // 有效许可（真拥有或家庭共享）才持久化身份。只认 IsOwned 会把
-                    // 家庭共享来的 D 加密游戏排除在外，收尾阶段身份不一致 → 54。
-                    WriteSteamIdOnEndAuthorization();
-                }
+                 // 配置里有这个 app，就把这次验证用到的票和身份整套存下来。只存身份
+                 // 不够：切号之后本地没有这个游戏的票，D 加密要验票时无票可用；分开
+                 // 存的票和身份还可能来自不同账号，交叉校验直接失败。
+                 // 判据只看「该 app 在内核管辖的 lua 里」：HasDepot 默认 checkOwned=true
+                 // 会把 Steam 认自己拥有的 app 排掉（MarkOwned 之后返回 false），那等于
+                 // 让正版号永远落不了票。
+                 if (LuaConfig::HasDepot(authorizedAppId, false)) {
+                     PersistAuthorization(authorizedAppId);
+                 }
             }
         }
 
@@ -124,28 +82,48 @@ namespace {
             return denuvo && stage == Stage::Authorizing && authorizationPipe == key;
         }
 
-        void WriteSteamIdOnEndAuthorization() const {
-            if (authorizedAppId == k_uAppIdInvalid) {
-                LOG_PIPE_WARN("DenuvoAuth: end authorization skipped SteamID persist without auth app");
-                return;
-            }
-
-            const std::optional<uint64> steamId = GetCurrentSteamIdForDenuvoAuth();
-            if (!steamId || *steamId == 0) {
-                LOG_PIPE_WARN("DenuvoAuth: end authorization no current SteamID source auth_appid={}",
-                               authorizedAppId);
-                return;
-            }
-
-            if (AppTicket::WriteSteamID(authorizedAppId, *steamId)) {
-                LOG_PIPE_INFO("DenuvoAuth: persisted end-authorization SteamID auth_appid={} steamid={}",
-                              authorizedAppId, *steamId);
-                return;
-            }
-
-            LOG_PIPE_WARN("DenuvoAuth: failed to persist end-authorization SteamID auth_appid={} steamid={}",
-                          authorizedAppId, *steamId);
-        }
+         // 把这次验证用到的票和身份整套写进凭据库，供切号后直接使用。三样必须同源：
+         // 所有权票、加密票、身份。摘自 huanyuejue/OpenSteamTool f09a397，按本仓库
+         // 的结构改写（见 THIRD-PARTY-NOTICES.md）。
+         void PersistAuthorization(AppId_t appId) const {
+             if (appId == k_uAppIdInvalid) {
+                 LOG_PIPE_WARN("DenuvoAuth: persist skipped without auth app");
+                 return;
+             }
+ 
+             // 所有权票从 Steam 的 ConfigStore 现取，不读凭据库：那里可能躺着别的
+             // 账号留下的旧值，再存一遍等于把过期数据固化下去。加密票由
+             // GetEncryptedAppTicket 的原生路径抄进凭据库，这里读回的就是本次会话
+             // 刚签的那张。
+             const std::vector<uint8_t> appTicket = Hooks_Decryption::GetCacheAppOwnershipTicket(appId);
+             const std::vector<uint8_t> eTicket = AppTicket::GetEncryptedTicketFromCredentialStore(appId);
+ 
+             // 票太短就读不出身份，存下来只会让下次启动的身份和票对不上，宁可不写。
+             if (appTicket.size() < AppTicket::kAppTicketSteamIdOffset + sizeof(uint64_t)) {
+                 LOG_PIPE_WARN("DenuvoAuth: persist skipped, appticket too short appid={} size={}",
+                               appId, appTicket.size());
+                 return;
+             }
+ 
+             uint64_t steamId = 0;
+             std::memcpy(&steamId, appTicket.data() + AppTicket::kAppTicketSteamIdOffset, sizeof(steamId));
+             if (steamId == 0) {
+                 LOG_PIPE_WARN("DenuvoAuth: persist skipped, appticket has no owner appid={}", appId);
+                 return;
+             }
+ 
+             // 三样各自独立写入：失败的那项只影响下次切号能不能用，不破坏现有数据。
+             const bool appOk = AppTicket::WriteAppOwnershipTicket(appId, appTicket);
+             const bool idOk  = AppTicket::WriteSteamID(appId, steamId);
+             const bool eOk   = !eTicket.empty() && AppTicket::WriteEncryptedTicket(appId, eTicket);
+ 
+             LOG_PIPE_INFO("DenuvoAuth: persisted authorization appid={} steamid={} appticket={}({}) eticket={}({})",
+                           appId, steamId, appTicket.size(), appOk, eTicket.size(), eOk);
+             if (!appOk || !idOk || !eOk) {
+                 LOG_PIPE_WARN("DenuvoAuth: persist incomplete appid={} app={} e={} id={}",
+                               appId, appOk, eOk, idOk);
+             }
+         }
     };
 
     // All access runs on the single Steam IPC thread, so these need no lock.

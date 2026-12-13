@@ -23,7 +23,9 @@ namespace AppTicket {
 
     std::vector<uint8_t> GetAppOwnershipTicketFromCredentialStore(AppId_t appId) {
         // exclude those appids that are not in addappid
-        if (!LuaConfig::HasDepot(appId)) {
+        // 第二个参数传 false：只问「是否在 lua 里」，不看 Steam 认不认拥有。默认值会把
+        // MarkOwned 过的 app（真拥有）排除，导致正版账号反而读不到自己落下的票。
+        if (!LuaConfig::HasDepot(appId, false)) {
             LOG_DEBUG("GetAppOwnershipTicketFromCredentialStore for AppId {}: not in addappid, skip", appId);
             return {};
         }
@@ -115,7 +117,8 @@ namespace AppTicket {
     std::vector<uint8_t> GetEncryptedTicketFromCredentialStore(AppId_t appId) {
         LOG_DEBUG("appid={}", appId);    
         // exclude those appids that are not in addappid
-        if (!LuaConfig::HasDepot(appId)) {
+        // 同上：不看 owned，只看是否在 lua 里，否则真拥有账号取不到自己的加密票。
+        if (!LuaConfig::HasDepot(appId, false)) {
             LOG_DEBUG("GetEncryptedTicketFromCredentialStore for AppId {}: not in addappid, skip", appId);
             return {};
         }
@@ -207,7 +210,8 @@ namespace AppTicket {
 
     uint64_t GetSpoofSteamID(AppId_t appId) {
         // exclude those appids that are not in addappid
-        if (!LuaConfig::HasDepot(appId)) {
+        // 同上：真拥有账号被 MarkOwned 之后默认值会返回 false，窗口内就不伪装了。
+        if (!LuaConfig::HasDepot(appId, false)) {
             LOG_DEBUG("GetSpoofSteamID for AppId {}: not in addappid, skip spoofing", appId);
             return 0;
         }

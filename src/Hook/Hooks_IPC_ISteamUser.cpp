@@ -12,6 +12,7 @@
 #include "Hooks_Package.h"
 
 #include <algorithm>
+#include <span>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -33,7 +34,17 @@ namespace {
     // launch that only goes through IPC still fills the store.
     void CaptureOrigOwnershipTicket(CUtlBuffer* pWrite, const GetAppOwnershipTicketExtendedDataReq& req, AppId_t appId)
     {
-        if (!LuaConfig::HasDepot(appId) || !Hooks_Package::HasValidLicense(appId)) return;
+         // HasDepot 默认 checkOwned=true 会把 Steam 认自己拥有的 app 排掉（MarkOwned
+         // 之后返回 false），与这里「genuine license」的意图相反；只问「该 app 是否在
+         // 内核管辖的 lua 里」。HasValidLicense 保留：IPC 路径拿不到服务端的 eresult，
+         // 本地许可集合是唯一信号。
+         const bool tracked  = LuaConfig::HasDepot(appId, false);
+         const bool licensed = Hooks_Package::HasValidLicense(appId);
+         if (!tracked || !licensed) {
+             LOG_IPC_DEBUG("CaptureOrigOwnershipTicket: AppId={} skipped (tracked={} licensed={})",
+                           appId, tracked, licensed);
+             return;
+         }
 
         GetAppOwnershipTicketExtendedDataResp orig{pWrite, static_cast<size_t>(req.cbMaxTicket())};
         if (!orig.ok() || orig.returnValue() == 0) return;
@@ -203,11 +214,53 @@ namespace {
                       appId, hAsyncCall, haveFresh);
     }
 
+    // Steam 原生签发的加密票，为空表示这次没有。票里带着 D 加密真正需要的授权
+    // 信息：有许可的账号能拿到、纯假入库拿不到，所以必须趁有许可时抄一份进凭据库，
+    // 切号之后才有得用。摘自 huanyuejue/OpenSteamTool f09a397。
+    std::vector<uint8_t> TakeNativeEncryptedTicket(CUtlBuffer* pWrite)
+    {
+        if (!pWrite) return {};
+
+        GetEncryptedAppTicketResp native{pWrite};
+        if (!native.ok() || !native.returnValue()) return {};
+
+        const uint32_t size = native.pcbTicket();
+        if (size == 0 || size > 4096) return {};
+
+        const auto raw = native.pTicket();
+        if (raw.size() < size) return {};
+
+        return std::vector<uint8_t>(raw.data(), raw.data() + size);
+    }
+
     // [Post-Handler]: IClientUser::GetEncryptedAppTicket
     void HandlerPost_IClientUser_GetEncryptedAppTicket(CPipeClient* pipe, CUtlBuffer* pRead, CUtlBuffer* pWrite)
     {
         AppId_t appId = Hooks_Misc::ResolveAppId();
 
+         // Steam 自己给出票了，说明当前账号本来就有这个游戏的许可，响应里就是可用的
+         // 票，原样放行；同时抄一份进凭据库供切号使用。不要拿库里的旧票替换它 ——
+         // 那可能来自别的账号，和本次会话对不上。
+         // 摘自 huanyuejue/OpenSteamTool f09a397（见 THIRD-PARTY-NOTICES.md）。
+         const std::vector<uint8_t> native = TakeNativeEncryptedTicket(pWrite);
+         if (!native.empty()) {
+             if (AppTicket::WriteEncryptedTicket(appId, native)) {
+                 LOG_IPC_INFO("GetEncryptedAppTicket: AppId={} stored native eticket ({} bytes)",
+                              appId, native.size());
+             }
+             bool haveFresh = false;
+             {
+                 std::lock_guard<std::mutex> lock(g_freshEticketMutex);
+                 haveFresh = g_freshEticket.find(appId) != g_freshEticket.end();
+             }
+             if (!haveFresh) {
+                 LOG_IPC_DEBUG("GetEncryptedAppTicket: AppId={} native ticket present, keep it", appId);
+                 return;
+             }
+             // 本会话铸造过绑 nonce 的票时以它为准（严格 Denuvo 只认那个 nonce），
+             // 继续走下面的覆盖逻辑。
+         }
+ 
         // Prefer a fresh nonce-bound ticket minted in RequestEncryptedAppTicket;
         // fall back to the static credential-store ticket (titles that don't
         // need the on-demand path keep working unchanged).
