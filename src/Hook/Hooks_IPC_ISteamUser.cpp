@@ -97,7 +97,7 @@ namespace {
 
         AppTicket::AppOwnershipTicket ticket{};
         AppId_t appId = req.unAppID() == Hooks_Misc::SessionAppId() ? Hooks_Misc::ResolveAppId() : req.unAppID();
-        
+
         AppTicket::AppTicketSource ticketSource;
         if (PipeManager::DenuvoAuth::IsAuthorizedPipe(pipe)) {
             ticketSource = AppTicket::AppTicketSource::CredentialStoreOnly;
@@ -260,7 +260,7 @@ namespace {
              // 本会话铸造过绑 nonce 的票时以它为准（严格 Denuvo 只认那个 nonce），
              // 继续走下面的覆盖逻辑。
          }
- 
+
         // Prefer a fresh nonce-bound ticket minted in RequestEncryptedAppTicket;
         // fall back to the static credential-store ticket (titles that don't
         // need the on-demand path keep working unchanged).

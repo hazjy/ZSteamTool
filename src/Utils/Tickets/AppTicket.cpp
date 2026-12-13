@@ -74,7 +74,7 @@ namespace AppTicket {
 
     bool GetAppOwnershipTicket(AppId_t appId, AppOwnershipTicket& ticket, AppTicketSource source) {
         ticket = {};
-        
+
         if (source == AppTicketSource::CredentialStoreOnly || source == AppTicketSource::CredentialStoreThenForge) {
             ticket.data = GetAppOwnershipTicketFromCredentialStore(appId);
             // 只判"非空且至少 4 字节"是不够的：凭据库里的票可能偏短或首 4 字节被写坏，

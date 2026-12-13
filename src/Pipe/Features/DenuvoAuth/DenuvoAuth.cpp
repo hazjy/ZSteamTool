@@ -5,7 +5,7 @@
  #include "Utils/Logging/Log.h"
  #include "Utils/Tickets/AppTicket.h"
  #include "Utils/Config/LuaConfig.h"
- 
+
  #include <cstring>
  #include <optional>
  #include <unordered_map>
@@ -90,28 +90,28 @@ namespace {
                  LOG_PIPE_WARN("DenuvoAuth: persist skipped without auth app");
                  return;
              }
- 
+
              // 所有权票从 Steam 的 ConfigStore 现取，不读凭据库：那里可能躺着别的
              // 账号留下的旧值，再存一遍等于把过期数据固化下去。加密票由
              // GetEncryptedAppTicket 的原生路径抄进凭据库，这里读回的就是本次会话
              // 刚签的那张。
              const std::vector<uint8_t> appTicket = Hooks_Decryption::GetCacheAppOwnershipTicket(appId);
              const std::vector<uint8_t> eTicket = AppTicket::GetEncryptedTicketFromCredentialStore(appId);
- 
+
              // 票太短就读不出身份，存下来只会让下次启动的身份和票对不上，宁可不写。
              if (appTicket.size() < AppTicket::kAppTicketSteamIdOffset + sizeof(uint64_t)) {
                  LOG_PIPE_WARN("DenuvoAuth: persist skipped, appticket too short appid={} size={}",
                                appId, appTicket.size());
                  return;
              }
- 
+
              uint64_t steamId = 0;
              std::memcpy(&steamId, appTicket.data() + AppTicket::kAppTicketSteamIdOffset, sizeof(steamId));
              if (steamId == 0) {
                  LOG_PIPE_WARN("DenuvoAuth: persist skipped, appticket has no owner appid={}", appId);
                  return;
              }
- 
+
              // 三样各自独立写入：失败的那项只影响下次切号能不能用，不破坏现有数据。
              // eticket 缺失不算失败：不少标题根本不请求它（红色沙漠整场没有 5526/5527），
              // 这类标题库里没有 eticket 是正常状态，不该每次启动都报一条 incomplete。

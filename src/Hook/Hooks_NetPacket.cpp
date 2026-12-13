@@ -267,7 +267,7 @@ namespace Hooks_NetPacket_UserStats {
         }
 
         LOG_ACHIEVEMENT_DEBUG("Player::GetUserStats request: original body:\n{}", req.DebugString());
-        
+
         AppId_t appId = req.appid();
         bool hasShaSchema = req.has_sha_schema() && !req.sha_schema().empty();
 
@@ -490,7 +490,7 @@ namespace Hooks_NetPacket_ETicket {
             LOG_NETPACKET_WARN("ClientRequestEncryptedAppTicketResponse: failed to SerializeToArray modified response");
             return;
         }
-        
+
         LOG_NETPACKET_DEBUG("ClientRequestEncryptedAppTicketResponse: modified body:\n{}", resp.DebugString());
 
         g_cbNewBody = static_cast<uint32>(encSize);
