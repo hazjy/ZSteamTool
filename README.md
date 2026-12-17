@@ -21,12 +21,12 @@
 
 ## 说明
 
-ZSteamTool 是注入 Steam 客户端的内核，共三个 DLL。用来解锁并下载你并不实际拥有的游戏与 DLC、处理联机会话身份，并让 D 加密游戏按你自己的账号保存进度。
+ZSteamTool 是注入 Steam 客户端的内核，共两个 DLL。用来解锁并下载你并不实际拥有的游戏与 DLC、处理联机会话身份，并让 D 加密游戏按你自己的账号保存进度。
 
 | 组件 | 作用 |
 |---|---|
 | `OpenSteamTool.dll` | 主逻辑：Hook、配置、Lua 解析、票据与身份处理 |
-| `dwmapi.dll` / `xinput1_4.dll` | 加载器，Steam 启动时自动加载主 DLL，无需手动注入 |
+| `xinput1_4.dll` | 加载器，Steam 启动时自动加载主 DLL，无需手动注入 |
 
 配套图形界面 [OSTGUI](https://github.com/hazjy/OSTGUI) 负责清单源管理、入库、联机启动与 D 加密模式开关。内核是它的运行后端。
 
@@ -42,15 +42,16 @@ ZSteamTool 是注入 Steam 客户端的内核，共三个 DLL。用来解锁并�
 | D 加密身份 | 新增 `[denuvo] mode`（默认 `normal`，另有 `compat`），决定游戏在授权窗口之外看到哪个 SteamID，关系到存档与云存档绑到哪个账号 |
 | 联机会话身份 | `-onlinefix` 默认 Spacewar(480)；`-onlinefix=<appid>` 可自定义会话身份 |
 | 联机一致性 | 保留三件套：LobbyInvite 回调改写、覆盖层保持 480、Persona 好友数据改写 |
-| 分发层 | 剔除 Tokeer（`bst://` 兑换码桥）与内核自更新，改为手动部署三个 DLL；不启用 eticket 在线铸造 |
+| 分发层 | 剔除 Tokeer（`bst://` 兑换码桥）与内核自更新，改为手动部署两个 DLL；不启用 eticket 在线铸造 |
 
 ## 安装
 
-1. 备份 Steam 根目录下现有的 `OpenSteamTool.dll`、`dwmapi.dll`、`xinput1_4.dll`。
-2. 从发布包的 `Release\`（日常）或 `Debug\`（排障，日志更全）取三个 DLL，复制到 Steam 根目录覆盖。
-3. 把 `opensteamtool.toml` 放到 Steam 根目录。升级用户不必替换：缺少 `[denuvo]` 段时默认就是 `normal`，覆盖反而会丢掉已改过的配置。
-4. Lua 配置放到 `<Steam>\config\lua\`。要换目录就改 OSTGUI 的「Lua 路径」，或直接写 `opensteamtool.toml` 的 `[lua] paths`。内核只扫描一处，`config\st-plug-in` 永不读取。
-5. 重启 Steam。
+1. 备份 Steam 根目录下现有的 `OpenSteamTool.dll`、`xinput1_4.dll`。
+2. 从发布包的 `Release\`（日常）或 `Debug\`（排障，日志更全）取两个 DLL，复制到 Steam 根目录覆盖。
+3. 若 Steam 根目录残留旧版的 `dwmapi.dll` 代理，删除该文件。
+4. 把 `opensteamtool.toml` 放到 Steam 根目录。升级用户不必替换：缺少 `[denuvo]` 段时默认就是 `normal`，覆盖反而会丢掉已改过的配置。
+5. Lua 配置放到 `<Steam>\config\lua\`。要换目录就改 OSTGUI 的「Lua 路径」，或直接写 `opensteamtool.toml` 的 `[lua] paths`。内核只扫描一处，`config\st-plug-in` 永不读取。
+6. 重启 Steam。
 
 ## 配置
 
@@ -93,7 +94,7 @@ build.bat                          # 自动探测生成器，构建 Release + De
 set TOOLSET=v145 && build.bat      # 指定 MSVC 工具集（生成器为 Visual Studio 时生效）
 ```
 
-产物是 `build\Release\` 与 `build\Debug\` 下各三个 DLL。
+产物是 `build\Release\` 与 `build\Debug\` 下各两个 DLL。
 
 ## 运行时
 

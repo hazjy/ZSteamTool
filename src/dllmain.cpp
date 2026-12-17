@@ -124,7 +124,7 @@ static uint32_t InitThread(OSTPlatform::DynamicLibrary::ModuleHandle selfModule)
     CloudRedirectHost::Initialize(SteamInstallPath);
 
     // [本地剔除] 原 BST 此处：TokeerBridge::RegisterUriScheme（bst:// 兑换码，外部服务）
-    // 与 AppUpdater 自更新检查（Config::GetUpdateEnabled 门控）——本地手动三 DLL 部署，不接入。
+    // 与 AppUpdater 自更新检查（Config::GetUpdateEnabled 门控）——本地手动部署内核 DLL，不接入。
 
     LOG_INFO("OpenSteamTool init complete");
     return 0;

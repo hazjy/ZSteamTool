@@ -120,8 +120,8 @@ extern "C" {
 }
 
 // ─── 4. OpenSteamTool Injection ───────────────────────────────────
-// Same rules as the dwmapi proxy: idempotent, load the payload from this proxy's own
-// directory (absolute path), and never let a failure reach DllMain.
+// Idempotent, load the payload from this proxy's own directory (absolute path),
+// and never let a failure reach DllMain.
 BOOL OpenSteamToolLoad(HMODULE selfModule) {
     char exePath[MAX_PATH];
     const DWORD exeLen = GetModuleFileNameA(NULL, exePath, MAX_PATH);

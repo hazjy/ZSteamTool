@@ -227,14 +227,7 @@ if(OST_TOKEER_URL)
 endif()
 
 # ---------------------------------------------------------------------------
-# dwmapi.dll hijack — small loader DLL placed alongside Steam.
-# ---------------------------------------------------------------------------
-add_library(dwmapi SHARED
-    dwmapi/dwmapi.cpp
-)
-
-# ---------------------------------------------------------------------------
-# xinput1_4.dll hijack — secondary loader DLL placed alongside Steam.
+# xinput1_4.dll hijack — loads OpenSteamTool.dll when the host is steam.exe.
 # ---------------------------------------------------------------------------
 add_library(xinput1_4 SHARED
     xinput1_4/xinput1_4.cpp

@@ -6,7 +6,7 @@
 
 ## 1. 项目概览
 
-- 注入 Steam 客户端的解锁内核（三件 DLL），供 OSTGUI 的 `SteamDllService` 注入 / 卸载。内核只改 Steam 侧（许可、票据、网络包、库），不进游戏进程。
+- 注入 Steam 客户端的解锁内核（两个 DLL），供 OSTGUI 的 `SteamDllService` 注入 / 卸载。内核只改 Steam 侧（许可、票据、网络包、库），不进游戏进程。
 - 代码来源：上游 OpenSteamTool `2a08b0b` + BetterSteamTools `c7b435f` 主体对齐 + 本地补丁；GPL-3.0，署名见 `LICENSE` / `THIRD-PARTY-NOTICES.md`。
 - 对外只发 `README.md`、`docs/changelog/`、`THIRD-PARTY-NOTICES.md`；本目录供开发与接手用。
 
@@ -15,7 +15,7 @@
 | 模块 | 位置 | 职责 |
 |---|---|---|
 | 启动装配 | `src/dllmain.cpp`、`dllmain.h` | DllMain 只起分离线程；InitThread：Log → 定位 steamclient/steamui → toml → 远程元数据 → Lua 解析 + 双 watcher → CoreHook → CloudRedirectHost |
-| 代理劫持 | `src/dwmapi/`、`src/xinput1_4/` | 导出序号转发系统 DLL；进程是 steam.exe 时加载 `OpenSteamTool.dll` |
+| 代理劫持 | `src/xinput1_4/` | 包装系统 XInput，进程是 steam.exe 时加载 `OpenSteamTool.dll`；不再分发 `dwmapi.dll` 代理 |
 | Hook 基建 | `src/Hook/HookMacros.h`、`HookManager.*`、`src/Utils/HookSupport/` | Detours 事务式跳板（可链式调原函数）+ VEH/int3 软断点（抓 this 指针或只改参数） |
 | IPC 接口 | `src/Hook/Hooks_IPC*.cpp` | Handshake + InterfaceCall：`GetSteamID`、票据、`GetAppID`、接口 46 P2P 探测 |
 | 网络包 | `src/Hook/Hooks_NetPacket.cpp` | 出站 `BBuildAndAsyncSendFrame` / 入站 `RecvPkt`，按 eMsg 与 target_job_name 分发：所有权票、清单请求码、统计、好友播报、家庭共享上报 |
@@ -34,10 +34,10 @@
 
 ## 3. 构建与部署
 
-- 构建：VS 自带 CMake + MSVC；`vcvars64.bat && cmake -S src -B build -G "Visual Studio 17 2022" -A x64 -T v145 && cmake --build build --config Debug`；产物 `build/Debug/` 与 `build/Release/`（三件 DLL），`.deps/` 已预填、可离线。
+- 构建：VS 自带 CMake + MSVC；`vcvars64.bat && cmake -S src -B build -G "Visual Studio 17 2022" -A x64 -T v145 && cmake --build build --config Debug`；产物 `build/Debug/` 与 `build/Release/`（两个 DLL），`.deps/` 已预填、可离线。
 - 工具集：VS Community 2026（版本号 18、`v145`）；`v143` / `v180` 报 MSB8020 并挂死 TryCompile。cmake 路径、`.deps/` 预填与 `build.bat` 退码这些环境坑见 `doc/开发经验.md` §五。
 - 字符集：`target_compile_options(OpenSteamTool PRIVATE /utf-8)` 显式声明。
-- 部署：三 DLL 复制到 Steam 根目录，覆盖前备份、回滚即拷回；日志级别在 `opensteamtool.toml` 的 `[log] level`。
+- 部署：两个 DLL 复制到 Steam 根目录，覆盖前备份、回滚即拷回；日志级别在 `opensteamtool.toml` 的 `[log] level`。升级时删除旧版遗留的活动 `dwmapi.dll` 代理。
 - 日志：只在 Debug 编入，Release 只能靠行为确认；各 logger `flush_on(trace)` 写即落盘，空文件等于那条路径没跑，每次启动 `truncate` 只留本次会话。
 - 版本号两处手工同步：根 `VERSION`（给人看）与 `src/CMakeLists.txt` 的 `project(OpenSteamTool VERSION x.y.z)`（唯一来源）；configure 生成 `OpenSteamToolBuildInfo.h` 与 `version.rc`；改完重配即可，不必清缓存。
 
