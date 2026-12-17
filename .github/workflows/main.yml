@@ -1,26 +1,81 @@
+# Manual release workflow.
+# Before dispatch, commit and push the matching VERSION, the project version in
+# src/CMakeLists.txt, and docs/changelog/UPDATE-NOTES-<version>.md.
 name: Build
-run-name: ${{ github.event.inputs.version }} Build
+run-name: ${{ inputs.version }} Build
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. v1.1.0)"
+        description: "Release version (e.g. v1.2.4); VERSION and CMakeLists.txt must already match"
         required: true
         default: ""
 
 permissions:
   contents: write
 
+env:
+  RELEASE_VERSION: ${{ inputs.version }}
+
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate version and release notes
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:RELEASE_VERSION.Trim()
+          if ($version -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "version must use the form v1.2.4 (got '$version')"
+          }
+          $numeric = $version.Substring(1)
+
+          $versionFile = (Get-Content -LiteralPath 'VERSION' -Raw).Trim()
+          if ($versionFile -ne $numeric) {
+            throw "VERSION is $versionFile, expected $numeric"
+          }
+
+          $cmake = Get-Content -LiteralPath 'src/CMakeLists.txt' -Raw
+          if ($cmake -notmatch 'project\s*\(\s*OpenSteamTool\s+VERSION\s+([^\s\)]+)') {
+            throw 'project(OpenSteamTool VERSION ...) not found in src/CMakeLists.txt'
+          }
+          $cmakeVersion = $Matches[1]
+          if ($cmakeVersion -ne $numeric) {
+            throw "CMake project version is $cmakeVersion, expected $numeric"
+          }
+
+          $notesPath = "docs/changelog/UPDATE-NOTES-$numeric.md"
+          if (-not (Test-Path -LiteralPath $notesPath -PathType Leaf)) {
+            throw "missing release notes: $notesPath"
+          }
+          $notesFile = (Resolve-Path -LiteralPath $notesPath).Path
+          $lines = [System.IO.File]::ReadAllLines($notesFile, [System.Text.Encoding]::UTF8)
+          $body = [System.Collections.Generic.List[string]]::new()
+          $started = $false
+          foreach ($line in $lines) {
+            if (-not $started -and $line.StartsWith('>')) { $started = $true }
+            if (-not $started) { continue }
+            if ($line.Trim() -eq '---') { break }
+            $body.Add($line)
+          }
+          while ($body.Count -gt 0 -and $body[$body.Count - 1].Trim() -eq '') {
+            $body.RemoveAt($body.Count - 1)
+          }
+          if ($body.Count -eq 0) { throw "release notes have no body: $notesPath" }
+
+          $bodyPath = Join-Path $env:RUNNER_TEMP 'zsteamtool-release-notes.md'
+          $bodyText = ($body -join [Environment]::NewLine) + [Environment]::NewLine
+          [System.IO.File]::WriteAllText($bodyPath, $bodyText, [System.Text.UTF8Encoding]::new($false))
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "body_path=$bodyPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - uses: ilammy/msvc-dev-cmd@v1
 
-      # The version baked into the DLL comes from project(VERSION ...) in
-      # src/CMakeLists.txt; the input below only names the tag / package.
       - name: Configure
         run: cmake -S src -B build -G "Ninja Multi-Config"
 
@@ -30,57 +85,69 @@ jobs:
       - name: Build Debug
         run: cmake --build build --config Debug
 
-      - name: Generate changelog
-        id: changelog
-        shell: bash
-        run: |
-          {
-            echo 'changelog<<EOF'
-            git log -1 --pretty=format:"- %s%n%b"
-            echo ''
-            echo 'EOF'
-          } >> $GITHUB_OUTPUT
-
-      - name: Create tag
-        run: |
-          git tag ${{ github.event.inputs.version }}
-          git push origin ${{ github.event.inputs.version }}
-
-      # Package layout matches the published release:
-      #   Debug\ / Release\ (three DLLs each) + opensteamtool.toml
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/Debug, dist/Release | Out-Null
-          Copy-Item build/Debug/*   dist/Debug/   -Recurse -Force
-          Copy-Item build/Release/* dist/Release/ -Recurse -Force
-          Copy-Item opensteamtool.example.toml dist/opensteamtool.toml -Force
-          7z a "ZSteamTool-${{ github.event.inputs.version }}.zip" ".\dist\*" -mx5
+          $ErrorActionPreference = 'Stop'
+          $version = $env:RELEASE_VERSION.Trim()
+          $numeric = $version.Substring(1)
+          $dist = Join-Path (Get-Location) 'dist'
+          if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
+
+          foreach ($config in 'Debug', 'Release') {
+            $outDir = Join-Path $dist $config
+            New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+            foreach ($name in 'OpenSteamTool.dll', 'xinput1_4.dll') {
+              $src = Join-Path "build/$config" $name
+              if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "missing build output: $src" }
+              Copy-Item -LiteralPath $src -Destination (Join-Path $outDir $name)
+            }
+            $builtVersion = (Get-Item -LiteralPath (Join-Path $outDir 'OpenSteamTool.dll')).VersionInfo.FileVersion
+            if ($builtVersion -ne $numeric) {
+              throw "$config/OpenSteamTool.dll reports version '$builtVersion', expected '$numeric'"
+            }
+          }
+          Copy-Item -LiteralPath 'opensteamtool.example.toml' -Destination (Join-Path $dist 'opensteamtool.toml')
+
+          $zip = "ZSteamTool-$version.zip"
+          $zipPath = Join-Path (Get-Location) $zip
+          if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($dist, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') } | Where-Object { -not $_.EndsWith('/') } | Sort-Object)
+          } finally {
+            $archive.Dispose()
+          }
+          $expected = @(
+            'Debug/OpenSteamTool.dll',
+            'Debug/xinput1_4.dll',
+            'Release/OpenSteamTool.dll',
+            'Release/xinput1_4.dll',
+            'opensteamtool.toml'
+          ) | Sort-Object
+          $diff = Compare-Object -ReferenceObject $expected -DifferenceObject $entries
+          if ($diff) { throw "unexpected package contents:`n$($diff | Out-String)" }
+
+      - name: Create tag
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_VERSION.Trim()
+          if (git tag --list $tag) { throw "tag already exists: $tag" }
+          git tag $tag
+          if ($LASTEXITCODE -ne 0) { throw "git tag failed with exit code $LASTEXITCODE" }
+          git push origin $tag
+          if ($LASTEXITCODE -ne 0) { throw "git push tag failed with exit code $LASTEXITCODE" }
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.version }}
-          body: |
-            ## Changes
-
-            ${{ steps.changelog.outputs.changelog }}
-
-            ## Installation
-
-            Download `ZSteamTool-${{ github.event.inputs.version }}.zip`.
-
-            Back up the three DLLs in your Steam root directory, then copy
-            `OpenSteamTool.dll`, `dwmapi.dll` and `xinput1_4.dll` from `Release\`
-            (daily use) or `Debug\` (troubleshooting, verbose logs) into it.
-
-            `opensteamtool.toml` goes to the Steam root directory — upgrades do
-            **not** require replacing an existing file (a missing `[denuvo]`
-            section already defaults to `normal`).
-
-            Lua configs belong in `<Steam>\config\lua\` — **not**
-            `config\stplug-in`.
-
-            Details: `docs/changelog/UPDATE-NOTES-${{ github.event.inputs.version }}.md`
+          name: ${{ steps.meta.outputs.version }}
+          tag_name: ${{ steps.meta.outputs.version }}
+          body_path: ${{ steps.meta.outputs.body_path }}
+          make_latest: true
           files: |
-            ZSteamTool-${{ github.event.inputs.version }}.zip
+            ZSteamTool-${{ steps.meta.outputs.version }}.zip
