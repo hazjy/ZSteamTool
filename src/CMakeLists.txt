@@ -153,6 +153,7 @@ add_library(OpenSteamTool SHARED
     Hook/HookManager.cpp
     Hook/Hooks_CallBack.cpp
     Hook/Hooks_Decryption.cpp
+    Hook/Hooks_FamilyBypass.cpp
     Hook/Hooks_IPC.cpp
     Hook/Hooks_IPC_ISteamUser.cpp
     Hook/Hooks_IPC_ISteamUtils.cpp
@@ -224,6 +225,18 @@ set(OST_TOKEER_URL "" CACHE STRING
 if(OST_TOKEER_URL)
     target_compile_definitions(OpenSteamTool PRIVATE
         OST_TOKEER_URL="${OST_TOKEER_URL}")
+endif()
+
+# ---------------------------------------------------------------------------
+# Offline policy check for the opt-in family-sharing experiment. No Steam needed.
+# Build: cmake --build build --config Release --target family_policy_selftest
+# ---------------------------------------------------------------------------
+add_executable(family_policy_selftest EXCLUDE_FROM_ALL
+    tests/family_bypass_policy_selftest.cpp
+)
+target_include_directories(family_policy_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(family_policy_selftest PRIVATE /utf-8)
 endif()
 
 # ---------------------------------------------------------------------------

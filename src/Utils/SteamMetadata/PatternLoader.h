@@ -12,6 +12,10 @@ namespace PatternLoader {
     // Resolve by RVA first, then fall back to signature scanning.
     void* FindPattern(OSTPlatform::DynamicLibrary::ModuleHandle module, const char* funcName);
 
+    // True when the loaded metadata has an entry for funcName. Quiet: unlike FindPattern,
+    // a miss does not log, queue a refresh, or show the missing-functions popup.
+    bool HasPattern(OSTPlatform::DynamicLibrary::ModuleHandle module, const char* funcName);
+
     // Report unresolved functions after all hooks have been installed.
     // refreshQueued = 配套的签名表已在后台重取（见下）—— 文案要说清"重启后生效"，
     // 否则用户会以为缺函数这件事没法自愈。

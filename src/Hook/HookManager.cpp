@@ -1,6 +1,7 @@
 #include "HookManager.h"
 #include "Hooks_CallBack.h"
 #include "Hooks_Decryption.h"
+#include "Hooks_FamilyBypass.h"
 #include "Hooks_IPC.h"
 #include "Hooks_KeyValues.h"
 #include "Hooks_Manifest.h"
@@ -32,6 +33,7 @@ namespace SteamClient {
         Hooks_Misc::Install();
         Hooks_NetPacket::Install();
         Hooks_Package::Install();
+        Hooks_FamilyBypass::Install();
     }
 
     void CoreUnhook() {
@@ -41,6 +43,7 @@ namespace SteamClient {
         // Hooks_KeyValues::Uninstall();
         Hooks_Manifest::Uninstall();
         Hooks_Misc::Uninstall();
+        Hooks_FamilyBypass::Uninstall();
         Hooks_NetPacket::Uninstall();
         Hooks_Package::Uninstall();
         VehCommon::DisarmAll();

@@ -25,6 +25,7 @@ namespace {
         CloudSettings cloud;
         DenuvoMode denuvoMode = DenuvoMode::Normal;
         bool onlinefixEnvSession = true;
+        bool familyExperimentalConcurrent = false;
     };
 
     std::mutex g_mutex;
@@ -66,6 +67,7 @@ namespace {
         cloudLibrary           = snapshot.cloud.library;
         denuvoMode             = snapshot.denuvoMode;
         onlinefixEnvSession    = snapshot.onlinefixEnvSession;
+        familyExperimentalConcurrent = snapshot.familyExperimentalConcurrent;
     }
 
     const char* ToString(DenuvoMode mode) {
@@ -249,6 +251,12 @@ namespace {
                     snapshot.onlinefixEnvSession = *val;
             }
 
+            // [family] experimental_concurrent — opt-in lab feature, default false.
+            if (auto family = tbl["family"].as_table()) {
+                if (auto val = (*family)["experimental_concurrent"].value<bool>())
+                    snapshot.familyExperimentalConcurrent = *val;
+            }
+
             ApplyManifestProvider(snapshot.manifestProvider);
             LoadResult result = ApplySnapshotLocked(snapshot);
             LOG_INFO("Config loaded: manifest.url={} log.level={} lua.paths={} stats.enable_api={} remote.url_templates={} denuvo.mode={}",
@@ -343,6 +351,11 @@ namespace {
     bool GetOnlinefixEnvSession() {
         std::lock_guard lock(g_mutex);
         return onlinefixEnvSession;
+    }
+
+    bool GetFamilyExperimentalConcurrent() {
+        std::lock_guard lock(g_mutex);
+        return familyExperimentalConcurrent;
     }
 
     DenuvoMode GetDenuvoMode() {

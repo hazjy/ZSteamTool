@@ -59,6 +59,8 @@ namespace Config {
     CloudSettings GetCloudSettings();
     DenuvoMode GetDenuvoMode();
     bool GetOnlinefixEnvSession();
+    // [family] experimental_concurrent — opt-in, experimental family-sharing concurrency policy.
+    bool GetFamilyExperimentalConcurrent();
     bool GetStatsEnableApi();
     // [presence] display —— 好友广播模式："spacewar"（默认）或 "none"。
     // 除 "none" 以外的取值都保持现有的广播行为。
@@ -117,5 +119,12 @@ namespace Config {
     //   false = 关闭该行为；**仅供排查**（想排除内核因素时用它），关掉后只保留原有的
     //   `-onlinefix` 命令行路线（那条路拿不到 Valve 大厅）。
     inline bool onlinefixEnvSession = true;
+
+    // [family] experimental_concurrent — default OFF. When enabled at startup, the kernel
+    // installs experimental family-sharing hooks (BIsSubscribedFromFamilySharing and
+    // UdpQueueEncrypt) and rewrites shared-license state and packets. This is a lab
+    // feature: Valve server acceptance is not guaranteed. Turning it on requires a
+    // Steam restart; turning it off at runtime makes the installed hooks pass through.
+    inline bool familyExperimentalConcurrent = false;
 
 }

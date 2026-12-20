@@ -1,4 +1,5 @@
 #include "Hooks_Package.h"
+#include "Hooks_FamilyBypass.h"
 #include "HookMacros.h"
 #include "Hooks_SteamUI.h"
 #include "dllmain.h"
@@ -308,6 +309,10 @@ namespace {
             pOwn->bLicensePermanent  = true;
             return true;
         }
+
+        // Opt-in experiment: only real shared/borrowed licenses not handled by the Lua
+        // fake-license path enter here. Default off => pure pass-through.
+        if (Hooks_FamilyBypass::ApplyOwnership(appId, pOwn)) return true;
 
         return result;
     }

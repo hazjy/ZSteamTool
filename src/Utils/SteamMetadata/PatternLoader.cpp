@@ -264,6 +264,14 @@ bool Load(OSTPlatform::DynamicLibrary::ModuleHandle module, const std::string& d
     return false;
 }
 
+bool HasPattern(OSTPlatform::DynamicLibrary::ModuleHandle module, const char* funcName)
+{
+    if (!funcName || g_failedModules.count(module)) return false;
+    auto mapIt = g_moduleMaps.find(module);
+    if (mapIt == g_moduleMaps.end()) return false;
+    return mapIt->second.count(Fnv1aHash(funcName)) != 0;
+}
+
 void* FindPattern(OSTPlatform::DynamicLibrary::ModuleHandle module, const char* funcName)
 {
     // If the whole module's pattern file failed to load, stay quiet — the

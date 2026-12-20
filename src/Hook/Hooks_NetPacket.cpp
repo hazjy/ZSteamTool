@@ -2,6 +2,7 @@
 #include "Utils/SteamMetadata/ManifestClient.h"
 #include "Utils/Config/Config.h"
 #include "Hooks_Misc.h"
+#include "Hooks_FamilyBypass.h"
 #include "Hooks_Package.h"
 #include "HookMacros.h"
 #include "dllmain.h"
@@ -613,12 +614,18 @@ namespace Hooks_NetPacket_OwnershipTicket {
 // ════════════════════════════════════════════════════════════════
 namespace Hooks_NetPacket_FamilySharing {
 
-    // 家庭共享的进出方向一概不干预，交给 Steam 按原生规则处理。
-    // 曾经在这里丢弃锁库与停玩通知（ClearBody），试图让借用方不受共享名额限制。
-    // 实测那套做法改不动服务器的账：服务器按自己记录的许可与占用判定，客户端
-    // 说什么它都不采信，一轮倒计时走完照样断开会话（返回码 6 = 别处登录），
-    // 反而因为上报数据和它的账对不上，把原本的软提醒升级成了断线。
-    // 现在只保留观测，不改任何内容：名额占用、到期收回都是共享本来的行为。
+    // 默认只观测、不改内容。名额占用、到期收回交给 Steam 原生规则。
+    // 曾经只在这里丢锁库/停玩通知，实测服务端不认，倒计时后仍返回码 6 断线。
+    // 现在仅在 [family] experimental_concurrent=true 时重开实验策略；它必须和
+    // CheckAppOwnership/BIsSubscribedFromFamilySharing/出站 owner_id 改写配套，
+    // 单独丢通知没有意义。默认关闭时这里仍是纯日志。
+
+    void ClearInboundBody(const char* reason, uint32 cbBody)
+    {
+        g_cbNewBody = 0;
+        g_NeedReplaceBody = true;
+        LOG_NETPACKET_INFO("FamilyConcurrent: suppressed {} body ({} bytes)", reason, cbBody);
+    }
 
     // 停玩通知里写着要停哪个 AppId、归属给谁、还剩多少秒，落盘便于排查。
     void LogStopPlaying(const uint8* pBody, uint32 cbBody)
@@ -654,6 +661,41 @@ namespace Hooks_NetPacket_FamilySharing {
         if (!notify.ParseFromArray(pBody, cbBody)) return;
         LOG_NETPACKET_DEBUG("FamilySharing: NotifyRunningApps (family_groupid {}, {} running apps)",
                             notify.family_groupid(), notify.running_apps_size());
+
+        if (!Hooks_FamilyBypass::IsActive()) return;
+
+        // Experimental policy: hide the whole running_apps list from the local client.
+        // playing_members and the rest of the notification stay untouched.
+        const int original = notify.running_apps_size();
+        notify.clear_running_apps();
+        const size_t encoded = notify.ByteSizeLong();
+        if (encoded > kMaxBodySize ||
+            !notify.SerializeToArray(g_NewBody, kMaxBodySize)) {
+            LOG_NETPACKET_WARN("FamilyConcurrent: failed to encode NotifyRunningApps after clearing {} apps", original);
+            return;
+        }
+        g_cbNewBody = static_cast<uint32>(encoded);
+        g_NeedReplaceBody = true;
+        LOG_NETPACKET_INFO("FamilyConcurrent: cleared NotifyRunningApps.running_apps ({} -> 0)", original);
+    }
+
+    // Shared by the normal WebSocket send path and the experimental UDP hook.
+    // Only apps recorded by the ownership detour and not already reported as 0/1 change.
+    bool ApplyOwnerOverrides(CMsgClientGamesPlayed& msg)
+    {
+        bool changed = false;
+        for (int i = 0; i < msg.games_played_size(); ++i) {
+            auto* game = msg.mutable_games_played(i);
+            const AppId_t appId = static_cast<AppId_t>(game->game_id() & UINT32_MAX);
+            if (!Hooks_FamilyBypass::IsUpgraded(appId)) continue;
+            const AccountID_t reported = game->has_owner_id() ? game->owner_id() : 0;
+            if (!Hooks_FamilyBypass::ShouldRewriteOwner(true, true, game->has_owner_id(), reported))
+                continue;
+            game->set_owner_id(1);
+            changed = true;
+            LOG_NETPACKET_INFO("FamilyConcurrent: GamesPlayed appid {} owner_id {} -> 1", appId, reported);
+        }
+        return changed;
     }
 
 } // namespace Hooks_NetPacket_FamilySharing
@@ -1242,6 +1284,10 @@ namespace Hooks_NetPacket_OnlineFix {
             }
         }
 
+        // Opt-in experiment: rewrite owner_id for pure shared apps already upgraded by
+        // CheckAppOwnership. Default off => this is a no-op.
+        if (Hooks_NetPacket_FamilySharing::ApplyOwnerOverrides(msg)) patched = true;
+
         // 家庭共享相关的上报处理，按「lua 里有没有」和「Steam 有没有把它当
         // 借来的」两个条件分成四种情况：
         //
@@ -1290,6 +1336,10 @@ namespace Hooks_NetPacket_OnlineFix {
                 }
                 continue;
             }
+
+            // Experimental upgraded apps already report owner_id=1 above; do not let
+            // the normal pure-shared path put the lender back.
+            if (Hooks_FamilyBypass::IsUpgraded(playedAppId)) continue;
 
             if (lender <= 1 || reported == lender) continue;
 
@@ -1914,8 +1964,15 @@ namespace {
                 pBody, cbBody);
             return;
 
+        case k_EMsgClientSharedLibraryLockStatus:      // 9405
+            if (Hooks_FamilyBypass::IsActive())
+                Hooks_NetPacket_FamilySharing::ClearInboundBody("ClientSharedLibraryLockStatus[9405]", cbBody);
+            return;
+
         case k_EMsgClientSharedLibraryStopPlaying:     // 9406
             Hooks_NetPacket_FamilySharing::LogStopPlaying(pBody, cbBody);
+            if (Hooks_FamilyBypass::IsActive())
+                Hooks_NetPacket_FamilySharing::ClearInboundBody("ClientSharedLibraryStopPlaying[9406]", cbBody);
             return;
 
         case k_EMsgClientPersonaState:                 // 766
@@ -2028,6 +2085,36 @@ namespace {
         return oRecvPkt(pThis, pPacket);
     }
 
+    // Experimental: the second outbound transport (UDP). Only installed when the
+    // opt-in feature is enabled at startup. Handles only the owner_id rewrite on
+    // GamesPlayed 742/5410; all other traffic and the disabled state pass through.
+    HOOK_FUNC(UdpQueueEncrypt, uintptr_t,
+              void* pObject, uint8* pubData, uint32 cubData, uintptr_t arg4)
+    {
+        if (pubData && PlausiblePtr(pubData)) {
+            EMsg eMsg;
+            const uint8 *pHdr, *pBody;
+            uint32 cbHdr, cbBody;
+            if (UnpackRaw(pubData, cubData, eMsg, pHdr, cbHdr, pBody, cbBody, "udp-send") &&
+                (eMsg == k_EMsgClientGamesPlayed || eMsg == k_EMsgClientGamesPlayedWithDataBlob)) {
+                CMsgClientGamesPlayed msg;
+                if (msg.ParseFromArray(pBody, cbBody) &&
+                    Hooks_NetPacket_FamilySharing::ApplyOwnerOverrides(msg)) {
+                    const size_t encoded = msg.ByteSizeLong();
+                    if (encoded <= kMaxBodySize && msg.SerializeToArray(g_SendNewBody, kMaxBodySize)) {
+                        g_cbSendNewBody = static_cast<uint32>(encoded);
+                        uint32 newSize = 0;
+                        uint8* buf = ReplaceSendPacket(pubData, cbHdr, pHdr,
+                                                       g_SendNewBody, g_cbSendNewBody, &newSize);
+                        if (buf) return oUdpQueueEncrypt(pObject, buf, newSize, arg4);
+                    }
+                    LOG_NETPACKET_WARN("FamilyConcurrent: UDP GamesPlayed rewrite failed ({} bytes)", encoded);
+                }
+            }
+        }
+        return oUdpQueueEncrypt(pObject, pubData, cubData, arg4);
+    }
+
 } // anonymous namespace
 
 
@@ -2038,9 +2125,34 @@ namespace Hooks_NetPacket {
         INSTALL_HOOK_C(BBuildAndAsyncSendFrame);
         INSTALL_HOOK_C(RecvPkt);
         HOOK_END();
+
+        // Experimental UDP path: opt-in only, so normal users get no extra detour.
+        if (!Config::GetFamilyExperimentalConcurrent()) return;
+        void* target = Hooks_FamilyBypass::ResolveTarget("UdpQueueEncrypt");
+        if (!target) {
+            LOG_WARN("FamilyConcurrent: UdpQueueEncrypt hook unavailable; UDP GamesPlayed owner rewrite is inactive");
+            return;
+        }
+        oUdpQueueEncrypt = reinterpret_cast<UdpQueueEncrypt_t>(target);
+        HOOK_BEGIN();
+        if (!OSTPlatform::Detour::Attach(reinterpret_cast<void**>(&oUdpQueueEncrypt),
+                                         reinterpret_cast<void*>(hkUdpQueueEncrypt))) {
+            LOG_WARN("FamilyConcurrent: UdpQueueEncrypt detour attach failed");
+            oUdpQueueEncrypt = nullptr;
+            _ost_detour_transaction_ok_ = false;
+        }
+        HOOK_END();
     }
 
     void Uninstall() {
+        if (oUdpQueueEncrypt) {
+            UNHOOK_BEGIN();
+            if (!OSTPlatform::Detour::Detach(reinterpret_cast<void**>(&oUdpQueueEncrypt),
+                                             reinterpret_cast<void*>(hkUdpQueueEncrypt)))
+                _ost_detour_transaction_ok_ = false;
+            UNHOOK_END();
+            oUdpQueueEncrypt = nullptr;
+        }
         UNHOOK_BEGIN();
         UNINSTALL_HOOK(BBuildAndAsyncSendFrame);
         UNINSTALL_HOOK(RecvPkt);

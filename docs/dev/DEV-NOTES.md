@@ -18,8 +18,9 @@
 | 代理劫持 | `src/xinput1_4/` | 包装系统 XInput，进程是 steam.exe 时加载 `OpenSteamTool.dll`；不再分发 `dwmapi.dll` 代理 |
 | Hook 基建 | `src/Hook/HookMacros.h`、`HookManager.*`、`src/Utils/HookSupport/` | Detours 事务式跳板（可链式调原函数）+ VEH/int3 软断点（抓 this 指针或只改参数） |
 | IPC 接口 | `src/Hook/Hooks_IPC*.cpp` | Handshake + InterfaceCall：`GetSteamID`、票据、`GetAppID`、接口 46 P2P 探测 |
-| 网络包 | `src/Hook/Hooks_NetPacket.cpp` | 出站 `BBuildAndAsyncSendFrame` / 入站 `RecvPkt`，按 eMsg 与 target_job_name 分发：所有权票、清单请求码、统计、好友播报、家庭共享上报 |
+| 网络包 | `src/Hook/Hooks_NetPacket.cpp` | 出站 `BBuildAndAsyncSendFrame` / 入站 `RecvPkt`，按 eMsg 与 target_job_name 分发：所有权票、清单请求码、统计、好友播报、家庭共享上报；实验开启时另有 UDP `UdpQueueEncrypt` 出站入口 |
 | 许可与包 | `src/Hook/Hooks_Package.cpp` | 假许可包（包 0）注入、`CheckAppOwnership` 改写、家庭共享分类与出借方归属 |
+| 家庭并发实验 | `src/Hook/Hooks_FamilyBypass.*`、`Hooks_NetPacket.cpp`、`Hooks_Package.cpp` | `[family] experimental_concurrent`（默认关）：纯家庭共享许可升级、`BIsSubscribedFromFamilySharing` false、出站 owner_id=1、入站清 9405/9406/running_apps。默认不安装额外 Hook |
 | 库可见性 | `src/Hook/Hooks_SteamUI.cpp` | `CSteamApp.OwnershipFlags` 增删队列（每帧 ≤64），决定库里显示什么 |
 | 启动与身份 | `src/Hook/Hooks_Misc.cpp`、`Hooks_CallBack.cpp` | `SpawnProcess` 解析 `-onlinefix` 会话身份、`BuildSpawnEnvBlock`、`GetAppIDForCurrentPipe` 洗白、LobbyInvite 改写 |
 | 解密与清单 | `src/Hook/Hooks_Decryption.cpp`、`Hooks_Manifest.cpp`、`Hooks_KeyValues.cpp` | `ConfigStoreGetBinary` 拦 depot 密钥、`BuildDepotDependency` 锁 GID、KV 解析 |
@@ -50,6 +51,7 @@
 | `lua_addappid` 只校验密钥长度不校验 hex | `LuaConfig.cpp:219-221` | 坏密钥静默变成含 `0x00` 的密钥交给 Steam |
 | 858 处理段注释与实现矛盾 | `Hooks_NetPacket.cpp:474-487` | 注释称"legacy 非 protobuf 无 schema"，实现却 `ParseFromArray` |
 | env-less 启动器游戏静默退出 | `Pipe/` 与 `DenuvoAuth` | 第三方启动器拉起的 exe 无 `SteamAppId` → 判非游戏进程 → `DenuvoAuth::Apply` 直接 return（88500012 / error 54）；上游 PR #148 最小集已移植（`135a110`） |
+| 家庭并发实验未做服务端实测 | `Hooks_FamilyBypass.cpp`、`Hooks_NetPacket.cpp` | 默认关闭；只在 `[family] experimental_concurrent=true` 且启动时启用。仅还原客户端改写，Valve 是否接受 owner_id=1/是否仍断线未验证。两个新目标上游签名表暂无，内置签名目前只核对过 `steamclient64.dll` hash `ab7eded1…`；换版后可能 hook unavailable |
 
 ## 5. REF 索引
 

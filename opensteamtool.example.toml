@@ -156,3 +156,20 @@ mode = "normal"
 #       原有的 `-onlinefix` 命令行路线，那条路拿不到 Steam 大厅。
 #
 # env_session = true
+
+[family]
+# 实验功能：家庭共享并发游玩（默认关闭）。
+#
+# 开启后，内核只对“真实家庭共享/借用、许可有效且不在 Lua 假入库路径里”的游戏：
+#   1. 在 CheckAppOwnership 里把许可叠加成已拥有/已释放/非借用（保留 bFamilyShared）；
+#   2. 让 BIsSubscribedFromFamilySharing 返回 false；
+#   3. 出站 GamesPlayed(742/5410) 把该 App 的 owner_id 改成 1（WebSocket 与 UDP 两路）；
+#   4. 入站清空共享库锁状态(9405)、停玩通知(9406) 与 NotifyRunningApps.running_apps。
+#
+# 这是未验证的实验策略：客户端确实会按上述方式改写，但 Valve 服务端是否放行、
+# 倒计时后是否会以返回码 6 断线，静态分析不能保证。失败时把本项改回 false 并重启 Steam。
+# 只在启动时安装实验钩子；从 false 改为 true 必须重启 Steam 才生效（true→false 可热关）。
+# 新目标暂不在上游签名表中，当前内置签名对应 steamclient64.dll SHA-256：
+#   ab7eded105e9c88bcd7a45fb34fc52a339ac99142725c53265ae98bf49f4d6b5
+# Steam 更新后若解析不到目标，日志会写明对应 hook unavailable。
+experimental_concurrent = false
