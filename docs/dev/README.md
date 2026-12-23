@@ -66,6 +66,13 @@ powershell -ExecutionPolicy Bypass -File tools\doc-check.ps1   # 检查文档链
 | [清单、密钥与请求码](subsystems/manifests-and-decryption.md) | 解密密钥、访问令牌、清单 GID 覆盖、请求码拦截与投喂约束 |
 | [联机会话](subsystems/online.md) | `-onlinefix` 与环境变量会话、大厅一致性、env-less 启动器边界 |
 
+## 改动约定
+
+- 构建、部署、日志、自检与实机验证范围见 [构建、部署与验证](testing.md)。
+- `family_policy_selftest` 只覆盖纯判定逻辑，不能证明 Hook 安装、客户端兼容或服务端效果；这些结果必须实机确认。
+- 涉及排障的改动要保证 Debug 版能在 `testing.md` 列出的日志路径留下可判断的记录；Release 版不编译日志。
+- 通用编程、验证和文档记录纪律见工作区根目录 `PREFERENCES.md`。
+
 ## 文档约定
 
 - 一个事实只在所属文档完整说明，其他文档用链接指向，避免多处各自维护。

@@ -5,7 +5,7 @@
 
 ## 构建
 
-需要 Windows 10/11 x64、CMake 3.20 及以上与 Visual Studio 的 MSVC x64。在仓库根运行 `build.bat`：未设 `GENERATOR` 时优先用 `Ninja Multi-Config`，否则用 `Visual Studio 17 2022`；默认构建 Release 与 Debug，并额外构建 `extract_tickets`。Visual Studio 生成器可用 `set TOOLSET=v145 && build.bat` 指定工具集；不匹配时常见 `MSB8020` 或卡在 TryCompile。`cmake` 不在 PATH 时用 Visual Studio 自带的 CMake；更多环境问题见工作区 [开发经验](../../../Doc/开发经验.md) 第五节。复用 Ninja 构建目录时需在已载入 MSVC 环境的终端中构建（x64 Native Tools 或先调 `vcvars64.bat`），否则会报找不到 `cstdint` 等标准头；切换生成器需清空 `build` 或换目录。
+需要 Windows 10/11 x64、CMake 3.20 及以上与 Visual Studio 的 MSVC x64。在仓库根运行 `build.bat`：未设 `GENERATOR` 时优先用 `Ninja Multi-Config`，否则用 `Visual Studio 17 2022`；默认构建 Release 与 Debug，并额外构建 `extract_tickets`。Visual Studio 生成器可用 `set TOOLSET=v145 && build.bat` 指定工具集；不匹配时常见 `MSB8020` 或卡在 TryCompile。`cmake` 不在 PATH 时用 Visual Studio 自带的 CMake；更多环境问题见工作区 `Doc/开发经验.md` 第五节。复用 Ninja 构建目录时需在已载入 MSVC 环境的终端中构建（x64 Native Tools 或先调 `vcvars64.bat`），否则会报找不到 `cstdint` 等标准头；切换生成器需清空 `build` 或换目录。
 
 依赖由 `FetchContent` 获取 Lua 5.5、Detours、spdlog、protobuf 3.15.3 与 tomlplusplus 3.4.0；`FetchCache.cmake` 优先使用 `.deps/<name>-src` 下的预填源码，完整时无需联网。目标显式 `/utf-8`、运行库静态链接；`build/tools/` 下构建 `protoc` 与 `ipc_codegen` 生成网络消息与 IPC 头，不进入发行目录。Debug 链接完整 protobuf 与 spdlog，有日志；Release 链接 `libprotobuf-lite`，日志宏为空操作。CMake 缓存变量 `OST_ETICKET_URL` 可写入在线铸造地址，空串关闭，Lua `seteticketurl()` 运行期优先。
 
