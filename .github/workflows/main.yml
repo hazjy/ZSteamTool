@@ -1,32 +1,32 @@
-# Manual release workflow.
-# Before dispatch, commit and push the matching VERSION, the project version in
-# src/CMakeLists.txt, and docs/changelog/UPDATE-NOTES-<version>.md.
+# Release workflow.
+# Publish a GitHub Release with the desired notes first; the release event builds
+# and attaches the zip to that same release. The tag must match VERSION and the
+# project version in src/CMakeLists.txt.
 name: Build
-run-name: ${{ inputs.version }} Build
+run-name: Build ${{ github.event.release.tag_name }}
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version (e.g. v1.2.4); VERSION and CMakeLists.txt must already match"
-        required: true
-        default: ""
+  release:
+    types: [published]
 
 permissions:
   contents: write
 
 env:
-  RELEASE_VERSION: ${{ inputs.version }}
+  RELEASE_VERSION: ${{ github.event.release.tag_name }}
 
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
 
-      - name: Validate version and release notes
-        id: meta
+      - name: Validate release
         shell: pwsh
+        env:
+          RELEASE_BODY: ${{ github.event.release.body }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = $env:RELEASE_VERSION.Trim()
@@ -49,30 +49,9 @@ jobs:
             throw "CMake project version is $cmakeVersion, expected $numeric"
           }
 
-          $notesPath = "docs/changelog/UPDATE-NOTES-$numeric.md"
-          if (-not (Test-Path -LiteralPath $notesPath -PathType Leaf)) {
-            throw "missing release notes: $notesPath"
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_BODY)) {
+            throw "release body is empty: $version"
           }
-          $notesFile = (Resolve-Path -LiteralPath $notesPath).Path
-          $lines = [System.IO.File]::ReadAllLines($notesFile, [System.Text.Encoding]::UTF8)
-          $body = [System.Collections.Generic.List[string]]::new()
-          $started = $false
-          foreach ($line in $lines) {
-            if (-not $started -and $line.StartsWith('>')) { $started = $true }
-            if (-not $started) { continue }
-            if ($line.Trim() -eq '---') { break }
-            $body.Add($line)
-          }
-          while ($body.Count -gt 0 -and $body[$body.Count - 1].Trim() -eq '') {
-            $body.RemoveAt($body.Count - 1)
-          }
-          if ($body.Count -eq 0) { throw "release notes have no body: $notesPath" }
-
-          $bodyPath = Join-Path $env:RUNNER_TEMP 'zsteamtool-release-notes.md'
-          $bodyText = ($body -join [Environment]::NewLine) + [Environment]::NewLine
-          [System.IO.File]::WriteAllText($bodyPath, $bodyText, [System.Text.UTF8Encoding]::new($false))
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "body_path=$bodyPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - uses: ilammy/msvc-dev-cmd@v1
 
@@ -131,23 +110,14 @@ jobs:
           $diff = Compare-Object -ReferenceObject $expected -DifferenceObject $entries
           if ($diff) { throw "unexpected package contents:`n$($diff | Out-String)" }
 
-      - name: Create tag
+      - name: Upload to GitHub Release
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = $env:RELEASE_VERSION.Trim()
-          if (git tag --list $tag) { throw "tag already exists: $tag" }
-          git tag $tag
-          if ($LASTEXITCODE -ne 0) { throw "git tag failed with exit code $LASTEXITCODE" }
-          git push origin $tag
-          if ($LASTEXITCODE -ne 0) { throw "git push tag failed with exit code $LASTEXITCODE" }
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: ${{ steps.meta.outputs.version }}
-          tag_name: ${{ steps.meta.outputs.version }}
-          body_path: ${{ steps.meta.outputs.body_path }}
-          make_latest: true
-          files: |
-            ZSteamTool-${{ steps.meta.outputs.version }}.zip
+          $version = $env:RELEASE_VERSION.Trim()
+          $zip = "ZSteamTool-$version.zip"
+          if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw "missing package: $zip" }
+          gh release upload $version $zip --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
