@@ -57,7 +57,7 @@ timeout_send_ms    = 10000
 timeout_recv_ms    = 10000
 
 [stats]
-# Automatically query https://stats.opensteamtool.com/{appid} for a recommended
+# Automatically query https://stats.luastools.xyz/{appid} for a recommended
 # SteamID when no Lua setStat(appid, "steamid") override exists.
 # Priority: setStat > stats API when enabled and valid > hardcoded preset SteamID.
 enable_api = true
@@ -138,10 +138,8 @@ mode = "normal"
 # 需要强制刷新（例如怀疑缓存被改坏）时把下面这行打开，取完记得关掉。
 # force_refresh = false
 #
-# 内置镜像链（按顺序试，任一 404 就继续下一个）：
-#   1) git.lua.tools/luatools/steam-monitor（自动跟版，首选）
-#   2) raw.githubusercontent.com/mmxlyo/steam-monitor（活跃 fork 的表仓库，兜底）
-#   3) OpenSteam001 / madoiscool 的两份 GitHub raw + jsDelivr（上游已停更，仅作末位兜底）
+# 内置镜像链按顺序尝试，首选 huanyuejue/steam-monitor，其次其 gh-proxy 入口、
+# git.lua.tools、mmxlyo、OpenSteam001、madoiscool 及 jsDelivr；完整顺序以源码为准
 
 [onlinefix]
 # 环境变量会话（GUI「联机」页的宿主启动路线：OnlineHost 给游戏进程设

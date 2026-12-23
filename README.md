@@ -30,6 +30,8 @@ ZSteamTool 是注入 Steam 客户端的内核，共两个 DLL。用来解锁并�
 
 配套图形界面 [OSTGUI](https://github.com/hazjy/OSTGUI) 负责清单源管理、入库、联机启动与 D 加密模式开关。内核是它的运行后端。
 
+开发、构建、部署与子系统说明见 [`docs/dev/README.md`](docs/dev/README.md)。
+
 ## 第三方组件
 
 代码来源与第三方组件的归属、各组件许可见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
@@ -68,7 +70,7 @@ ZSteamTool 是注入 Steam 客户端的内核，共两个 DLL。用来解锁并�
 | `[presence]` | 未拥有游戏对好友的显示方式。`display = "spacewar"`（默认）播报真实游戏名，`"none"` 跳过全部广播改写，仅用于排查 |
 | `[onlinefix]` | `env_session = true`（默认）按宿主会话的身份工作，可与 Steam 官方大厅互通；`false` 只保留 `-onlinefix` 命令行路线 |
 | `[family] experimental_concurrent` | 家庭共享并发实验，默认 `false`。手动设为 `true` 并重启 Steam 才启用；只影响纯家庭共享（不走 Lua 假入库），服务端是否放行未验证 |
-| `[remote]` | 自定义元数据镜像。默认走内置镜像链：`git.lua.tools` 优先，另有 GitHub、jsDelivr 兜底。表按 DLL 哈希缓存，命中时不联网 |
+| `[remote]` | 自定义元数据镜像。默认镜像链首选 huanyuejue/steam-monitor，其次其 gh-proxy 入口、git.lua.tools、mmxlyo、OpenSteam001、madoiscool 及 jsDelivr；顺序以源码为准。表按 DLL 哈希缓存，命中时不联网 |
 
 ## 可选外部组件：CloudRedirect（云存档重定向）
 

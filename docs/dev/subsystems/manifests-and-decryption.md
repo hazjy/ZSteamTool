@@ -1,0 +1,47 @@
+# 清单、密钥与请求码
+
+> 适用范围：修改或排查解密密钥、访问令牌、清单 GID 覆盖、请求码拦截与投喂约束时。
+> 最近核对：2026-12-23，`Hooks_Decryption`、`Hooks_Manifest`、`LuaConfig`、`Hooks_NetPacket.cpp`、`ManifestClient` 与 `Hooks_NetPacket_AccessToken`/`UserStats`。
+
+## 解密密钥
+
+Lua 通过 `addappid(depotId [, flag] [, key64])` 登记 AppId 或 depot：第 1 参数写入 `DepotKeySet`，第 2 参数当前被忽略，第 3 参数必须是恰好 64 字符的字符串才作为密钥；同一 id 已有非空密钥时，新的空密钥不会覆盖它。登记同时使该 id 受 `HasDepot` 管辖并进入包 0 注入。
+
+`Hooks_Decryption::ConfigStoreGetBinary` 拦截 Steam 的 `ConfigStore::GetBinary`：首次遇到 `k_EConfigStoreUserLocal` 时保存 ConfigStore 指针；当键名以 `DecryptionKey` 结尾且前面是路径分隔符时，把上一段路径解析为十进制 depot id，若 `LuaConfig::GetDecryptionKey` 返回非空密钥且调用方缓冲区足够，就把十六进制密钥解码后写入并返回字节数；缓冲区为空或过小只告警。未命中、解析失败或容量不足时一律调用原函数。
+
+已知边界：`addappid` 只检查密钥长度是否为 64，不验证十六进制；`GetDecryptionKey` 解码时非十六进制字节按 0 处理，长度不是 64 的参数被静默忽略、最终为空密钥。错误密钥由 Steam 解密失败体现，内核不会拒绝写入。日志在供给密钥时会以十六进制打印密钥，属于敏感信息。
+
+## 访问令牌与统计
+
+`addtoken(appId, decimalUint64)` 写入 `AccessTokenSet`。出站 PICS 产品信息请求（eMsg 8903）经 `Hooks_NetPacket_AccessToken::HandleSend` 处理：仅当请求中存在受 Lua 管辖且配有令牌的 App 时，为所有受管辖 App 中令牌非零的项覆盖 `access_token` 字段；没有令牌的只告警，重新序列化超限则放弃改写、原样发送。
+
+统计相关出站请求由 `Hooks_NetPacket_UserStats` 改写：`Player.GetUserStats#1` 只处理不带 `sha_schema` 且 App 受 Lua 管辖的请求，记录 `jobid_source` 到 AppId 的映射并把 `steamid` 换成目标 SteamID；`CMsgClientGetUserStats` 强制 `schema_local_version=-1` 并替换 `steam_id_for_user`。入站对应响应按 App 归属改写结果：147 响应置成功并按匹配的 job 清空 `stats`；819 响应清空 `stats` 与 `achievement_blocks`、置成功，并在 CloudRedirect 活动时回填其成就数据。目标 SteamID 优先取 Lua `setStat`，其次在 `[stats] enable_api=true` 时向源码内置 HTTPS 接口查询并缓存，最后回退代码内默认值；源码中的统计域名与示例配置、根 README 的注释不同，以 `StatsClient.cpp` 为准。
+
+## 清单 GID 覆盖
+
+`setmanifestid(depotId, gidString [, size])` 以十进制字符串指定清单 GID，`size` 被忽略并恒为 0。覆盖按来源文件保存，同一 depot 由多个文件覆盖时取最近解析的文件，卸载后回退或移除。
+
+`Hooks_Manifest::BuildDepotDependency` 先调用原函数并保留返回值。若原函数返回真但 `pDepotInfo` 为空或数量为 0，且 `AppId` 非零、`HasDepot(AppId, false)` 为真，则返回 `false`：源码注释解释 Steam 在 appinfo 刷新窗口可能暂时返回 0 个 depot，调用方会把空列表存成结果，随后更新任务把游戏标成已完全安装，表现为入库后瞬间完成或挂载数为 0；让调用失败可保留旧配置等待下一轮。该判断只看 `pDepotInfo`，不看属于其它 App 的 `pSharedDepotInfo`。随后遍历 `pDepotInfo`，对命中覆盖表的 depot 改写 `ManifestGid` 与 `ManifestSize`，覆盖 size 为 0 时保留原大小。旧的 KeyValues 树方案不在安装路径，见 [架构总览](../architecture.md)。
+
+## 请求码拦截与投喂约束
+
+Steam 通过服务方法 `ContentServerDirectory.GetManifestRequestCode#1` 请求清单下载码。出站 151 侧，`Hooks_NetPacket_Manifest::HandleSend` 要求请求带 `depot_id`、`manifest_id`、请求头带 `jobid_source`，且 `HasDepot(depot_id)` 为真（默认参数，`MarkOwned` 后不再拦截）。满足条件时启动 `std::async` 任务调用 `ManifestClient::FetchManifestRequestCode`，以 `jobid_source` 为键把 `shared_future` 存入 `g_CodeFutures`，不改写出站请求体。
+
+入站 147 响应按 `jobid_target` 查表；查到后先摘除并立即 erase，再在 `RecvPkt` 回调内最多等待 30 秒。超时、取结果抛异常或取到 0 码时记录告警并放行原响应；拿到非零码时把响应头 `eresult` 改为成功，响应体重写为只含 `manifest_request_code` 的响应，超限则放弃修改。`g_CodeFutures` 唯一的移除点是收到匹配响应，响应不来时条目会长期保留，没有容量上限、超时淘汰或后台清理。这段同步等待发生在网络接收回调内，慢请求码来源或慢 Lua 脚本会推迟同线程其它入站报文的处理。
+
+`ManifestClient::FetchManifestRequestCode` 的取码顺序为：
+
+1. `fetch_manifest_code_ex(app_id, depot_id, gid)`，仅当调用方传入非零 appId 与 depotId 且 Lua 定义了该函数时调用。
+2. `fetch_manifest_code(gid)`，Lua 定义了该函数时调用。
+3. 配置的 HTTP 提供商。
+
+Lua 函数可返回整数或纯数字字符串；返回 `nil`、非数字字符串或抛错会回落到下一来源；返回 0 视为“已解析但无码”，不再尝试后续来源，入站侧因 code 为 0 放行原响应。超过 `2^53` 的整数应返回字符串。Lua 可用内核注册的 `http_get` 与 `http_post` 发起请求。HTTP 提供商由 `[manifest] url` 选择：`opensteamtool`（默认）、`wudrm` 与 `steamrun`，前两者返回纯数字文本，后者为 JSON 的 `content` 字段；未知名称告警并回退 `opensteamtool`。各类超时由 `[manifest] timeout_*_ms` 控制。
+
+投喂约束：内核不下载清单文件，也不写 `depotcache`，只提供许可、密钥、GID 覆盖与请求码。因此下载可行需要 Lua 配置了 depot 与密钥，清单文件按客户端读取的目录约定放置且 GID 与请求一致，请求码请求能由 Lua 或 HTTP 来源给出非零值。清单放置由 OSTGUI 或用户操作完成，内核不检查文件是否存在；根 README 称 Valve 已对非拥有者收口请求码、并非所有游戏都能下载，这是产品说明中的既有结论，本轮未联网复测。
+
+## 已知限制与边界
+
+- 密钥只做长度检查，不验证十六进制，错误不会在内核侧报错。
+- 请求码等待最多占用接收回调 30 秒；`g_CodeFutures` 无淘汰与上限；Lua 取码函数在异步任务线程中同步执行，不当脚本会拉长等待。
+- 请求码与 PICS 改写都使用默认的 `HasDepot(appId)` 判定，App 被 `MarkOwned` 后改写退出、回到 Steam 原生路径。
+- 第三方请求码服务的可用性与返回格式无法由源码保证；Lua 文件在内核进程执行任意代码，只能加载可信脚本。

@@ -1,0 +1,78 @@
+# 构建、部署与验证
+
+> 适用范围：搭建环境、生成 Debug/Release 部署件、判读日志、运行自检与手工验证。
+> 最近核对：2026-12-23，`build.bat`、`src/CMakeLists.txt`、`src/Utils/Logging/`、`src/tests/`、`tools/`、`.github/workflows/`。
+
+## 构建
+
+需要 Windows 10/11 x64、CMake 3.20 及以上与 Visual Studio 的 MSVC x64。在仓库根运行 `build.bat`：未设 `GENERATOR` 时优先用 `Ninja Multi-Config`，否则用 `Visual Studio 17 2022`；默认构建 Release 与 Debug，并额外构建 `extract_tickets`。Visual Studio 生成器可用 `set TOOLSET=v145 && build.bat` 指定工具集；不匹配时常见 `MSB8020` 或卡在 TryCompile。`cmake` 不在 PATH 时用 Visual Studio 自带的 CMake；更多环境问题见工作区 [开发经验](../../../Doc/开发经验.md) 第五节。复用 Ninja 构建目录时需在已载入 MSVC 环境的终端中构建（x64 Native Tools 或先调 `vcvars64.bat`），否则会报找不到 `cstdint` 等标准头；切换生成器需清空 `build` 或换目录。
+
+依赖由 `FetchContent` 获取 Lua 5.5、Detours、spdlog、protobuf 3.15.3 与 tomlplusplus 3.4.0；`FetchCache.cmake` 优先使用 `.deps/<name>-src` 下的预填源码，完整时无需联网。目标显式 `/utf-8`、运行库静态链接；`build/tools/` 下构建 `protoc` 与 `ipc_codegen` 生成网络消息与 IPC 头，不进入发行目录。Debug 链接完整 protobuf 与 spdlog，有日志；Release 链接 `libprotobuf-lite`，日志宏为空操作。CMake 缓存变量 `OST_ETICKET_URL` 可写入在线铸造地址，空串关闭，Lua `seteticketurl()` 运行期优先。
+
+版本号手工同步两处：根 `VERSION` 供发布校验，`src/CMakeLists.txt` 的 `project(OpenSteamTool VERSION x.y.z)` 是编译期来源，配置时生成 `OpenSteamToolBuildInfo.h` 与 `version.rc`。`.github/workflows/main.yml` 在 Release 发布时校验 tag、两处版本号与 DLL 的 `FileVersion` 一致，并把两个配置各两个 DLL 及示例生成的 `opensteamtool.toml` 打 zip 上传。
+
+## 部署
+
+1. 备份 Steam 根目录的 `OpenSteamTool.dll` 与 `xinput1_4.dll`，从 `build\Release\`（日常）或 `build\Debug\`（排障）复制两个 DLL 覆盖；回滚时拷回并重启 Steam。
+2. 残留的旧版 `dwmapi.dll` 代理应删除；配置放根目录 `opensteamtool.toml`，升级用户无需覆盖。
+3. Lua 放 `<Steam>\config\lua\`，或用 `[lua] paths`、OSTGUI 的 Lua 路径指定；内核只扫描这一处。完成后完全退出并重启 Steam。
+
+## 日志位置与判据
+
+只有 Debug 写日志，目录 `<Steam>\opensteamtool\`，含 `main.log` 与 `LogModules.def` 注册的模块日志，常用的有 `ipc`、`netpacket`、`manifest`、`package`、`steamui`、`pipe`、`misc`、`onlinefix` 等。
+
+- 每个 logger 创建时截断文件，每条记录立即落盘，一次启动只保留本次会话。
+- 记录含时间、级别、线程与源位置。`[log] level` 默认 `debug`，改 `trace` 并热重载后能看到更细分支与 `Log level updated`。
+- 模块日志为空只说明本次未写出达到级别的记录，不等于没执行；先调高级别再搜关键字。
+- Release 无日志，只能靠库与游戏表现、下载状态、弹窗判断；表或函数缺失的弹窗仍会附版本、Build ID 与 DLL 哈希。
+- 日志与弹窗可能含 SteamID、票据与解密密钥内容，属于敏感信息，对外反馈前先处理。
+
+定位入口：`main.log` 配置与缓存，`ipc.log` 身份与票，`netpacket.log` 报文与请求码，`package.log` 许可，`steamui.log` 库条目，`pipe.log` 握手与授权，`misc.log` 会话。
+
+## 自检与排查工具
+
+仓库唯一的自动化自检为 `family_policy_selftest`，不依赖 Steam 与网络：
+
+```powershell
+cmake --build build --config Release --target family_policy_selftest
+.\build\Release\family_policy_selftest.exe
+Write-Output $LASTEXITCODE
+```
+
+输出 `family_policy_selftest: PASS` 且退出码 0 表示通过。它只验证 `OwnershipQualifies` 与 `ShouldRewriteOwner` 两个纯判定函数，不验证 Hook 安装、服务端是否接受报文或是否断线，不能作为实机效果证据。
+
+`tools/diag/` 是只读 Python 排查脚本，不参与构建与发布，需 Python 3，部分脚本需 `capstone` 或 Debug PDB，清单见 [tools/diag/README.md](../../tools/diag/README.md)；最常用的是 `python tools\diag\verify_patterns.py <客户端 DLL> <签名表.toml>`。`extract_tickets` 随 `build.bat` 构建到 `build/tools/<Config>/`，加载本机 `steamclient64.dll` 并连接已登录会话，在运行目录的 `<AppId>\` 下导出所有权票、加密票与摘要；运行前须登录 Steam，产物是账号凭据，只在隔离目录使用。`tools/p2ptest/` 是独立 P2P 探针，不参与 `build.bat`，见 [tools/p2ptest/README.md](../../tools/p2ptest/README.md)。
+
+文档检查：`powershell -ExecutionPolicy Bypass -File tools\doc-check.ps1` 检查相对链接、`最近核对` 元数据与旧路径残留；它不能证明机制描述与代码一致。
+
+## 只能靠实机确认的结论
+
+源码、离线自检与构建只能确认内核判定逻辑与安装结构；下列内容必须实机验证：
+
+| 范围 | 源码不能确认的部分 | 最小证据 |
+|---|---|---|
+| 家庭共享并发实验 | 服务端是否接受升级许可与 `owner_id=1`、倒计时后是否断线 | 完整共享会话的 `package.log`、`netpacket.log` 与掉线结果 |
+| 联机会话与大厅 | 能否稳定建房、弹邀请、被对端加入，其它游戏是否适用 | 两端同配的大厅响应与对端加入过程 |
+| Denuvo 与授权 | 激活成败、设备 token 失效时机、各类失败码 | 游戏报错与 `ipc.log`、`netpacket.log`、`pipe.log` |
+| 云存档重定向与进程注入 | 自备 `cloud_redirect.dll` 或注入 DLL 是否生效 | `main.log`、`inject.log` 与游戏侧现象 |
+| 签名表与客户端更新 | 是否有可用表、地址是否正确、Hook 是否全装上 | 弹窗与日志、`verify_patterns.py`、小样本回归 |
+| 线程模型假设 | 是否并发进入收发 Hook、Lua 热重载是否与 Hook 读写冲突 | 压测或崩溃转储，目前无证据 |
+
+联机大厅的旧实测、Denuvo 失败码、家庭共享旧观察、签名表曾出现重复地址等结论来自既有实测，本轮只核对源码落点，未启动 Steam 复测；相关文档按历史结论或推断标注。
+
+## 已知缺陷与边界
+
+| 事项 | 位置 | 现状 | 详见 |
+|---|---|---|---|
+| 收发缓冲无锁 | `Hooks_NetPacket.cpp` | 全局收发缓冲与状态未同步，并发进入会数据竞争；实际是否并发未验证 | [架构总览](architecture.md) |
+| 请求码等待且 future 不淘汰 | `Hooks_NetPacket_Manifest` | 入站 147 在回调内最多等 30 秒；`g_CodeFutures` 只在收到匹配响应时移除 | [清单与请求码](subsystems/manifests-and-decryption.md) |
+| 密钥只校验长度 | `lua_addappid`、`GetDecryptionKey` | 只检查 64 字符，不验证十六进制；非十六进制按 0 解析 | [清单与请求码](subsystems/manifests-and-decryption.md) |
+| 858 注释与实现不符 | `Hooks_NetPacket_OwnershipTicket` | 旧注释称非 protobuf，实现已用 protobuf 解析 | [Denuvo 与授权](subsystems/denuvo.md) |
+| env-less 识别边界 | `PipeManager`、`Hooks_Misc` | 无环境变量、重试窗口内无 pipe AppId 且未配 `addprocess` 时不进入授权 | [联机会话](subsystems/online.md) |
+| 家庭并发实验未实测 | `Hooks_FamilyBypass`、`Hooks_NetPacket` | 默认关闭；开启需重启；内置签名仅一个客户端版本核对过 | [许可与家庭共享](subsystems/ownership-and-library.md) |
+
+此外，`Hooks_KeyValues`、`GetOrAddAppData`、5527 处理、Tokeer、`AppUpdater` 与 `pinApp` 不在启动路径；示例配置与根 README 的镜像顺序、统计域名说明落后于源码。
+
+## 验证记录写法
+
+记录结论时写明构建配置、内核版本、Steam 客户端版本或哈希、场景与证据。临时路径、一次性数字与调试流水放提交信息或测试记录；只做构建或离线自检时如实说明，不要写成实机验证。
