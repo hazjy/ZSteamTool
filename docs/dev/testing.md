@@ -1,7 +1,7 @@
 # 构建、部署与验证
 
 > 适用范围：搭建环境、生成 Debug/Release 部署件、判读日志、运行自检与手工验证。
-> 最近核对：2026-12-23，`build.bat`、`src/CMakeLists.txt`、`src/Utils/Logging/`、`src/tests/`、`tools/`、`.github/workflows/`。
+> 最近核对：2026-12-24，`build.bat`、`src/CMakeLists.txt`、`src/Utils/Logging/`、`src/tests/`、`tools/`、`.github/workflows/`。
 
 ## 构建
 
@@ -31,15 +31,19 @@
 
 ## 自检与排查工具
 
-仓库唯一的自动化自检为 `family_policy_selftest`，不依赖 Steam 与网络：
+仓库有两个不依赖 Steam 与网络的离线自检，均构建到 `build\Release\`；输出 `...: PASS` 且退出码 0 表示通过：
 
 ```powershell
-cmake --build build --config Release --target family_policy_selftest
+cmake --build build --config Release --target family_policy_selftest kernel_utils_selftest
 .\build\Release\family_policy_selftest.exe
+.\build\Release\kernel_utils_selftest.exe
 Write-Output $LASTEXITCODE
 ```
 
-输出 `family_policy_selftest: PASS` 且退出码 0 表示通过。它只验证 `OwnershipQualifies` 与 `ShouldRewriteOwner` 两个纯判定函数，不验证 Hook 安装、服务端是否接受报文或是否断线，不能作为实机效果证据。
+- `family_policy_selftest`：只验证 `OwnershipQualifies` 与 `ShouldRewriteOwner` 两个纯判定函数，不验证 Hook 安装、服务端是否接受报文或是否断线。它的断言在 Release 下也保持启用（CMake 加 `/UNDEBUG`）。
+- `kernel_utils_selftest`：验证 `NetPkt` 对现行、旧版、第三种未知布局与坏首部的处理、缓存读写，以及 `ManifestDepotRetry` 的原因分类优先级和 2/10/30 s 调度。用始终启用的 `CHECK` 宏，曾把调度断言故意改错确认进程非零退出后恢复。
+
+这两个自检只证明纯规则，不证明 Hook 安装、真实 `steamclient64.dll` 的包布局或 Steam 注入窗口里的空 depot 恢复；这些必须实机验证。
 
 `tools/diag/` 是只读 Python 排查脚本，不参与构建与发布，需 Python 3，部分脚本需 `capstone` 或 Debug PDB，清单见 [tools/diag/README.md](../../tools/diag/README.md)；最常用的是 `python tools\diag\verify_patterns.py <客户端 DLL> <签名表.toml>`。`extract_tickets` 随 `build.bat` 构建到 `build/tools/<Config>/`，加载本机 `steamclient64.dll` 并连接已登录会话，在运行目录的 `<AppId>\` 下导出所有权票、加密票与摘要；运行前须登录 Steam，产物是账号凭据，只在隔离目录使用。`tools/p2ptest/` 是独立 P2P 探针，不参与 `build.bat`，见 [tools/p2ptest/README.md](../../tools/p2ptest/README.md)。
 

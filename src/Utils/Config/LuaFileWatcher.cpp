@@ -1,3 +1,4 @@
+#include "Hook/Hooks_Manifest.h"
 #include "Hook/Hooks_Package.h"
 #include "Utils/Config/LuaFileWatcher.h"
 #include "Utils/Config/LuaConfig.h"
@@ -115,6 +116,7 @@ void ProcessChanges(const std::vector<FileChange>& changes) {
         }
     }
 
+    Hooks_Manifest::OnLuaReloaded();
     Hooks_Package::NotifyLicenseChanged();
     CloudRedirectHost::SyncAppSet();
     LOG_PACKAGE_DEBUG("Lua refresh completed");

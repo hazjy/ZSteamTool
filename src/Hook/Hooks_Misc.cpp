@@ -519,4 +519,13 @@ namespace Hooks_Misc {
         return name;
     }
 
+    bool IsAppInfoId(AppId_t appId)
+    {
+        if (appId == 0 || !CAPTURE_READY(GetAppDataFromAppInfo)) return false;
+        char name[256] = {};
+        const int64 len = oGetAppDataFromAppInfo(g_pCAppInfoCache, appId, "common/name",
+            reinterpret_cast<uint8*>(name), static_cast<int32>(sizeof(name)));
+        return len > 1;
+    }
+
 }

@@ -1,5 +1,6 @@
 #include "dllmain.h"
 #include "Hook/HookManager.h"
+#include "Hook/Hooks_Manifest.h"
 #include "Utils/Config/Config.h"
 #include "Utils/Config/ConfigFileWatcher.h"
 #include "Utils/Config/LuaFileWatcher.h"
@@ -165,6 +166,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD dwReason, PVOID pvReserved)
         if (pvReserved) {
             ConfigFileWatcher::Detach();
             LuaFileWatcher::Detach();
+            Hooks_Manifest::Detach();
             return TRUE;
         }
 

@@ -64,4 +64,8 @@ namespace Hooks_Misc {
     // Get localized game name via GetAppDataFromAppInfo (cached).
     std::string GetGameNameByAppID(AppId_t appId);
 
+    // True when appinfo currently has a common/name record for this id. Misses are not cached:
+    // PICS can populate the cache later in the same session.
+    bool IsAppInfoId(AppId_t appId);
+
 }

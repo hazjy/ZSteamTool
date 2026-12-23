@@ -6,6 +6,7 @@
 #include "Hooks_Package.h"
 #include "HookMacros.h"
 #include "dllmain.h"
+#include "Steam/NetPacket.h"
 #include "Utils/Tickets/AppTicket.h"
 #include "Utils/Tickets/LegacyCDKey.h"
 #include "Utils/Tickets/EticketClient.h"
@@ -57,6 +58,9 @@ namespace {
     uint8  g_SendPacketPool[kPacketPoolSize][kMaxPacketSize];
     int    g_SendPacketPoolIdx = 0;
 
+    // Last logon/logoff response on the receive path. Unknown until Steam tells us.
+    std::atomic<int> g_loginState{ static_cast<int>(Hooks_NetPacket::LoginState::Unknown) };
+
     // ── EMsg -> name lookup  ─────────────────────────
     RESOLVE_FUNC(PchMsgNameFromEMsg, char*, EMsg eMsg);
     inline const char* MsgName(EMsg eMsg) {
@@ -75,6 +79,14 @@ namespace {
     {
         const uintptr_t a = reinterpret_cast<uintptr_t>(p);
         return a >= 0x10000 && a < 0x0000800000000000ULL;
+    }
+
+    void WarnUnknownPacketLayout()
+    {
+        static std::atomic<bool> warned{ false };
+        if (warned.exchange(true)) return;
+        LOG_WARN("RecvPkt: CNetPacket 布局不在已知候选内（+0x10/+0x18 与 +0x08/+0x10 均未通过校验）；"
+                 "已跳过该帧的修改，原样交给 Steam");
     }
 
     inline bool UnpackRaw(const uint8* data, uint32 size,
@@ -122,19 +134,20 @@ namespace {
                                   const uint8* pNewHdr, uint32 cbNewHdr,
                                   const uint8* pNewBody, uint32 cbNewBody)
     {
+        const NetPkt::Fields fields = NetPkt::Read(p);
+        if (!fields) return;
         uint32 newSize = sizeof(MsgHdr) + cbNewHdr + cbNewBody;
         if (newSize > sizeof(g_RecvPacketPool[0])) return;
 
         uint8* buf = g_RecvPacketPool[g_RecvPacketPoolIdx];
-        const MsgHdr* orig = reinterpret_cast<const MsgHdr*>(p->m_pubData);
+        const MsgHdr* orig = reinterpret_cast<const MsgHdr*>(fields.data);
         MsgHdr* out = reinterpret_cast<MsgHdr*>(buf);
         out->eMsg         = orig->eMsg;
         out->headerLength = cbNewHdr;
         memcpy(buf + sizeof(MsgHdr), pNewHdr, cbNewHdr);
         if (cbNewBody)
             memcpy(buf + sizeof(MsgHdr) + cbNewHdr, pNewBody, cbNewBody);
-        p->m_pubData = buf;
-        p->m_cubData = newSize;
+        NetPkt::Set(p, buf, newSize);
 
         g_RecvPacketPoolIdx = (g_RecvPacketPoolIdx + 1) % kPacketPoolSize;
     }
@@ -1162,15 +1175,13 @@ namespace Hooks_NetPacket_RichPresence {
                    bool (*invokeOriginal)(void*, CNetPacket*))
     {
         if (!g_InjectPending || g_cbInjectPkt == 0) return;
+        const NetPkt::Fields orig = NetPkt::Read(pCarrier);
+        if (!orig) return;
         g_InjectPending = false;
 
-        uint8* origData = pCarrier->m_pubData;
-        uint32 origSize = pCarrier->m_cubData;
-        pCarrier->m_pubData = g_InjectPkt;
-        pCarrier->m_cubData = g_cbInjectPkt;
+        NetPkt::Set(pCarrier, g_InjectPkt, g_cbInjectPkt);
         invokeOriginal(pThis, pCarrier);
-        pCarrier->m_pubData = origData;
-        pCarrier->m_cubData = origSize;
+        NetPkt::Set(pCarrier, orig.data, orig.size);
         LOG_RICHPRESENCE_INFO("Delivered manufactured self-PersonaState ({} bytes)", g_cbInjectPkt);
     }
 
@@ -1522,6 +1533,8 @@ namespace Hooks_NetPacket_Cloud {
     void Drain(void* pThis, CNetPacket* pCarrier,
                bool (*invokeOriginal)(void*, CNetPacket*))
     {
+        const NetPkt::Fields orig = NetPkt::Read(pCarrier);
+        if (!orig) return;
         for (;;) {
             std::vector<uint8> pkt;
             {
@@ -1531,13 +1544,9 @@ namespace Hooks_NetPacket_Cloud {
                 g_pending.pop_front();
             }
 
-            uint8* origData = pCarrier->m_pubData;
-            uint32 origSize = pCarrier->m_cubData;
-            pCarrier->m_pubData = pkt.data();
-            pCarrier->m_cubData = static_cast<uint32>(pkt.size());
+            NetPkt::Set(pCarrier, pkt.data(), static_cast<uint32>(pkt.size()));
             invokeOriginal(pThis, pCarrier);
-            pCarrier->m_pubData = origData;
-            pCarrier->m_cubData = origSize;
+            NetPkt::Set(pCarrier, orig.data, orig.size);
             LOG_NETPACKET_DEBUG("Cloud: delivered {}-byte response", pkt.size());
         }
     }
@@ -1622,6 +1631,8 @@ namespace Hooks_NetPacket_LegacyKey {
     void Drain(void* pThis, CNetPacket* pCarrier,
                bool (*invokeOriginal)(void*, CNetPacket*))
     {
+        const NetPkt::Fields orig = NetPkt::Read(pCarrier);
+        if (!orig) return;
         for (;;) {
             std::vector<uint8> pkt;
             {
@@ -1631,13 +1642,9 @@ namespace Hooks_NetPacket_LegacyKey {
                 g_pending.pop_front();
             }
 
-            uint8* origData = pCarrier->m_pubData;
-            uint32 origSize = pCarrier->m_cubData;
-            pCarrier->m_pubData = pkt.data();
-            pCarrier->m_cubData = static_cast<uint32>(pkt.size());
+            NetPkt::Set(pCarrier, pkt.data(), static_cast<uint32>(pkt.size()));
             invokeOriginal(pThis, pCarrier);
-            pCarrier->m_pubData = origData;
-            pCarrier->m_cubData = origSize;
+            NetPkt::Set(pCarrier, orig.data, orig.size);
             LOG_NETPACKET_DEBUG("LegacyKey: delivered {}-byte response", pkt.size());
         }
     }
@@ -1874,6 +1881,22 @@ namespace {
         }
     }
 
+    // 裸 protobuf：字段 1（eresult）是 varint，tag 0x08。按最保守的方式读，畸形输入只返回 false。
+    bool DecodeFirstVarintField(const uint8* pBody, uint32 cbBody, uint64& value)
+    {
+        value = 0;
+        if (cbBody == 0 || pBody[0] != 0x08) return false;
+        uint32 pos = 1;
+        uint32 shift = 0;
+        for (int consumed = 0; consumed < 10 && pos < cbBody; ++consumed) {
+            const uint8 b = pBody[pos++];
+            if (shift < 64) value |= static_cast<uint64>(b & 0x7F) << shift;
+            if (!(b & 0x80)) return true;
+            shift += 7;
+        }
+        return false;
+    }
+
     void RecvServiceJob(const char* targetJobName,
                         const uint8* pBody, uint32 cbBody,
                         const uint8* pHdr, uint32 cbHdr)
@@ -1916,28 +1939,29 @@ namespace {
 
         switch (eMsg) {
 
+        // 登录响应只更新低级重试日志用的登录态，不改包。
+        case k_EMsgClientLogOnResponse: {              // 751
+            uint64 eresult = 0;
+            if (DecodeFirstVarintField(pBody, cbBody, eresult)) {
+                const bool loggedIn = eresult == 1;
+                g_loginState.store(static_cast<int>(loggedIn ? Hooks_NetPacket::LoginState::LoggedIn
+                                                             : Hooks_NetPacket::LoginState::LoggedOut),
+                                   std::memory_order_relaxed);
+                LOG_NETPACKET_INFO("ClientLogOnResponse: eresult={} ({})", eresult,
+                                   loggedIn ? "logged in" : "not logged in");
+            } else {
+                LOG_NETPACKET_INFO("ClientLogOnResponse: eresult not decodable ({} bytes)", cbBody);
+            }
+            return;
+        }
+
         // 掉线原因只在这条包里，协议是裸 varint：字段 1 = eresult。
         // 不解出来只能看到"掉线了"，看不出是别处登录、会话被替换还是远端断开。
         case k_EMsgClientLoggedOff: {                  // 757
-            // 解码按最保守的方式做：最多读 10 字节、每步先判位移再移位，
-            // 畸形输入只当作解码失败，不越界读也不产生未定义行为。
             uint64 eresult = 0;
-            bool decoded = false;
-            if (cbBody > 0 && pBody[0] == 0x08) {
-                uint32 pos = 1;
-                uint32 shift = 0;
-                for (int consumed = 0; consumed < 10 && pos < cbBody; ++consumed) {
-                    const uint8 b = pBody[pos++];
-                    if (shift < 64) {
-                        eresult |= static_cast<uint64>(b & 0x7F) << shift;
-                    }
-                    if (!(b & 0x80)) {
-                        decoded = true;
-                        break;
-                    }
-                    shift += 7;
-                }
-            }
+            const bool decoded = DecodeFirstVarintField(pBody, cbBody, eresult);
+            g_loginState.store(static_cast<int>(Hooks_NetPacket::LoginState::LoggedOut),
+                               std::memory_order_relaxed);
             if (decoded) {
                 LOG_NETPACKET_INFO("ClientLoggedOff: eresult={} (0=无 1=OK 6=别处登录 34=会话被替换 38=远端断开)",
                                    eresult);
@@ -2046,6 +2070,22 @@ namespace {
         if (!pPacket)
             return oRecvPkt(pThis, pPacket);
 
+        // Probe the carrier once before any helper touches it. An unknown layout means we
+        // cannot locate data/size safely: leave the packet untouched and let Steam handle it.
+        const NetPkt::Fields packetFields = NetPkt::Read(pPacket);
+        if (!packetFields) {
+            WarnUnknownPacketLayout();
+            return oRecvPkt(pThis, pPacket);
+        }
+        {
+            static std::atomic<bool> layoutLogged{ false };
+            if (!layoutLogged.exchange(true)) {
+                const NetPkt::Layout& layout = NetPkt::kKnownLayouts[NetPkt::ActiveLayoutIndex()];
+                LOG_INFO("RecvPkt: CNetPacket 布局已确认 m_pubData=+0x{:X} m_cubData=+0x{:X}",
+                         layout.dataOffset, layout.sizeOffset);
+            }
+        }
+
         Hooks_NetPacket_RichPresence::TryInject(
             pThis, pPacket,
             [](void* pT, CNetPacket* pP) -> bool { return oRecvPkt(pT, pP) != nullptr; });
@@ -2061,7 +2101,7 @@ namespace {
         EMsg eMsg;
         const uint8 *pBody, *pHdr;
         uint32 cbBody, cbHdr;
-        if (UnpackRaw(pPacket->m_pubData, pPacket->m_cubData,
+        if (UnpackRaw(packetFields.data, packetFields.size,
                      eMsg, pHdr, cbHdr, pBody, cbBody, "recv")) {
             g_ResizedInPlace = false;
             RecvJob(eMsg, pBody, cbBody, pHdr, cbHdr);
@@ -2072,7 +2112,7 @@ namespace {
                     g_NewHdr, g_cbNewHdr,
                     pBody, g_NewBodySize);
             } else if (g_ResizedInPlace) {
-                pPacket->m_cubData = sizeof(MsgHdr) + cbHdr + g_NewBodySize;
+                NetPkt::Set(pPacket, packetFields.data, sizeof(MsgHdr) + cbHdr + g_NewBodySize);
             } else if (g_NeedReplaceHdr || g_NeedReplaceBody) {
                 ReplaceRecvPacket(pPacket,
                     g_NeedReplaceHdr  ? g_NewHdr  : pHdr,
@@ -2119,7 +2159,12 @@ namespace {
 
 
 namespace Hooks_NetPacket {
+    LoginState GetLoginState() {
+        return static_cast<LoginState>(g_loginState.load(std::memory_order_relaxed));
+    }
+
     void Install() {
+        g_loginState.store(static_cast<int>(LoginState::Unknown), std::memory_order_relaxed);
         RESOLVE_C(PchMsgNameFromEMsg);
         HOOK_BEGIN();
         INSTALL_HOOK_C(BBuildAndAsyncSendFrame);

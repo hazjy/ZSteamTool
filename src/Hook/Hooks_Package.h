@@ -11,6 +11,9 @@ namespace Hooks_Package {
     // Mark package 0 as changed and trigger CClientAppManager_ProcessPendingLicenseUpdates.
     void NotifyLicenseChanged();
 
+    // Re-run the same package-0 update now. Used by the manifest retry worker.
+    bool RetryLicenseUpdate();
+
     // 当前账号对该 App 是否持有家庭共享许可（CheckAppOwnership 见过 bFamilyShared/bBorrowed）。
     bool IsSharedLicense(AppId_t appId);
 

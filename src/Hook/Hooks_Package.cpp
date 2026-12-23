@@ -335,6 +335,10 @@ namespace Hooks_Package {
         return it == g_familySharedOwners.end() ? 0 : it->second;
     }
 
+    bool RetryLicenseUpdate() {
+        return MarkLicenseAsChangedAndProcessUpdates();
+    }
+
     void Install() {
         RESOLVE_C(CUtlMemoryGrow);
         RESOLVE_C(MarkLicenseAsChanged);

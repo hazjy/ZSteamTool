@@ -1,7 +1,7 @@
 # 清单、密钥与请求码
 
 > 适用范围：修改或排查解密密钥、访问令牌、清单 GID 覆盖、请求码拦截与投喂约束时。
-> 最近核对：2026-12-23，`Hooks_Decryption`、`Hooks_Manifest`、`LuaConfig`、`Hooks_NetPacket.cpp`、`ManifestClient` 与 `Hooks_NetPacket_AccessToken`/`UserStats`。
+> 最近核对：2026-12-24，`Hooks_Decryption`、`Hooks_Manifest`、`Hooks_Misc::IsAppInfoId`、`Hooks_NetPacket::GetLoginState`、`ManifestDepotRetry.h`、`LuaConfig`、`ManifestClient` 与 `Hooks_NetPacket_AccessToken`/`UserStats`。
 
 ## 解密密钥
 
@@ -21,7 +21,14 @@ Lua 通过 `addappid(depotId [, flag] [, key64])` 登记 AppId 或 depot：第 1
 
 `setmanifestid(depotId, gidString [, size])` 以十进制字符串指定清单 GID，`size` 被忽略并恒为 0。覆盖按来源文件保存，同一 depot 由多个文件覆盖时取最近解析的文件，卸载后回退或移除。
 
-`Hooks_Manifest::BuildDepotDependency` 先调用原函数并保留返回值。若原函数返回真但 `pDepotInfo` 为空或数量为 0，且 `AppId` 非零、`HasDepot(AppId, false)` 为真，则返回 `false`：源码注释解释 Steam 在 appinfo 刷新窗口可能暂时返回 0 个 depot，调用方会把空列表存成结果，随后更新任务把游戏标成已完全安装，表现为入库后瞬间完成或挂载数为 0；让调用失败可保留旧配置等待下一轮。该判断只看 `pDepotInfo`，不看属于其它 App 的 `pSharedDepotInfo`。随后遍历 `pDepotInfo`，对命中覆盖表的 depot 改写 `ManifestGid` 与 `ManifestSize`，覆盖 size 为 0 时保留原大小。旧的 KeyValues 树方案不在安装路径，见 [架构总览](../architecture.md)。
+`Hooks_Manifest::BuildDepotDependency` 先调用原函数；返回真且 `pDepotInfo` 非空有内容时，清掉该 AppId 的重试记录并继续按覆盖表改写 `ManifestGid` 与 `ManifestSize`，覆盖 size 为 0 时保留原大小。若原函数返回真但 `pDepotInfo` 为空或数量为 0，且 `AppId` 非零、`HasDepot(AppId, false)` 为真，则返回 `false`：Steam 在 appinfo 刷新窗口可能暂时返回 0 个 depot，调用方会把空列表存成结果，随后更新任务把游戏标成完全安装，表现为入库后瞬间完成或挂载数为 0；让调用失败可保留旧配置。该判断只看 `pDepotInfo`，不看属于其它 App 的 `pSharedDepotInfo`。
+
+### 零 depot 的退避重试
+
+- 失败时 `Hooks_Manifest` 把 AppId 登记进独立重试表，由工作线程在 2 s、10 s、30 s 后各调用一次 `Hooks_Package::RetryLicenseUpdate`（包装已有的 `MarkLicenseAsChangedAndProcessUpdates`）。一旦目标再次进入 `BuildDepotDependency` 并返回非空列表就删除记录并记 INFO，三次后仍为空则留一条 WARN 并保留不活跃墓碑，后续自然调用不重复告警或重启轮次。2026-12-24 Debug 实机复现零自有 depot 后，三次 `RetryLicenseUpdate` 都返回 ok，但目标 App 没有再次进入 `BuildDepotDependency`，因此当前实现只验证到告警、排期和放弃日志，自愈效果未达成。纯计时规则在 `src/Utils/ManifestDepotRetry.h`。
+- 首次失败的原因按优先级分类：`Hooks_NetPacket::GetLoginState` 为 `LoggedOut` 时写「Steam 未登录，跳过重试」且不排期；否则 `Hooks_Misc::IsAppInfoId` 无 `common/name` 记「本地无该 app 的 appinfo」，有则记「appinfo 存在但 depots 段为空」。登录态由入站 `ClientLogOnResponse`（751，eresult=1 为已登录）与 `ClientLoggedOff`（757）更新，启动默认 `Unknown`，只用于日志与跳过判断，不改写报文。
+- 同一 AppId 只登记一次，重试期间再次收到空结果只记 DEBUG，不重复 WARN、不重置计时。Lua 文件变化后 `LuaFileWatcher::ProcessChanges` 调用 `Hooks_Manifest::OnLuaReloaded` 清空全部记录；工作线程卸载时 join。重试期间 Lua 中已不存在的 AppId 在工作线程检查时丢弃。
+- 离线自检覆盖原因优先级与 2/10/30 s 调度；实机只验证了零 depot 告警与退避触发，未验证到恢复，详见 `Doc/TODO/进行中/261022-空depot守卫的退避重试.md`。
 
 ## 请求码拦截与投喂约束
 
@@ -45,3 +52,4 @@ Lua 函数可返回整数或纯数字字符串；返回 `nil`、非数字字符�
 - 请求码等待最多占用接收回调 30 秒；`g_CodeFutures` 无淘汰与上限；Lua 取码函数在异步任务线程中同步执行，不当脚本会拉长等待。
 - 请求码与 PICS 改写都使用默认的 `HasDepot(appId)` 判定，App 被 `MarkOwned` 后改写退出、回到 Steam 原生路径。
 - 第三方请求码服务的可用性与返回格式无法由源码保证；Lua 文件在内核进程执行任意代码，只能加载可信脚本。
+- 零 depot 重试只在客户端已上报成功登录或登录态未知时触发；`LoggedOut` 只记日志不排期。三次放弃后用墓碑压住重复告警，要重新尝试需 Lua 重载或该 App 先成功构建一次；实际恢复效果依赖 appinfo/PICS 及时落地，未实机验证。

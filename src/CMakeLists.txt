@@ -236,7 +236,20 @@ add_executable(family_policy_selftest EXCLUDE_FROM_ALL
 )
 target_include_directories(family_policy_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 if(MSVC)
-    target_compile_options(family_policy_selftest PRIVATE /utf-8)
+    # Release defines NDEBUG; keep the assert-based policy checks active there too.
+    target_compile_options(family_policy_selftest PRIVATE /utf-8 /UNDEBUG)
+endif()
+
+# ---------------------------------------------------------------------------
+# Offline checks for the packet-layout probe and zero-depot retry policy.
+# Build: cmake --build build --config Release --target kernel_utils_selftest
+# ---------------------------------------------------------------------------
+add_executable(kernel_utils_selftest EXCLUDE_FROM_ALL
+    tests/kernel_utils_selftest.cpp
+)
+target_include_directories(kernel_utils_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(kernel_utils_selftest PRIVATE /utf-8)
 endif()
 
 # ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 # 客户端适配
 
 > 适用范围：Steam 客户端更新后排查 Hook 失效、包解析异常、入库不显示或界面行为不符时。
-> 最近核对：2026-12-23，`PatternLoader`、`RemoteToml`、`IPCLoader`、`Hooks_Package`、`Hooks_SteamUI`、`Hooks_NetPacket`、`Structs.h` 与 `tools/diag/`。
+> 最近核对：2026-12-24，`PatternLoader`、`RemoteToml`、`IPCLoader`、`Hooks_Package`、`Hooks_SteamUI`、`Hooks_NetPacket`、`Structs.h`、`Steam/NetPacket.h` 与 `tools/diag/`。
 
 ## 签名表如何决定 Hook 面
 
@@ -16,7 +16,7 @@
 1. 更新前备份 Steam 根目录当前两个 DLL、源码树与可用旧版本。
 2. 观察启动弹窗并查 Debug 日志中 `PatternLoader`、`IPCLoader`、`RemoteToml` 的记录，确认缺失的是整张表还是单个函数。
 3. 对缓存表运行 [verify_patterns.py](../../../tools/diag/verify_patterns.py)，确认每个条目的签名仍落在标注 RVA 处；不要依赖手改缓存，镜像补表后重取会覆盖它。
-4. 只有表里没有该函数、函数改名或结构体布局变化时，才需要改源码重新构建。`Structs.h` 用 `static_assert` 锁定 `CNetPacket` 关键偏移、`CSteamApp` 大小等；真实客户端布局漂移不会自动更新这些声明，必须先核对布局再改。
+4. 只有表里没有该函数、函数改名或结构体布局变化时，才需要改源码重新构建。`Structs.h` 用 `static_assert` 锁定 `CSteamApp` 大小等固定结构；`CNetPacket` 是不透明类型，由 `Steam/NetPacket.h` 的 `NetPkt` 按已知候选布局探测，不再写死字段偏移。
 5. 用 Debug 版小样本回归：入库并确认库中出现，下载与解密，常规启动，联机路线，env-less 启动器类游戏，创意工坊订阅下载；确认没有新的缺失或解析失败日志。
 
 既有纪律：客户端刚更新且 Hook 半失效时避免批量入库或更新库，以免失败状态写入配置；尽量用 Debug 并保留日志；适配完成前不要使用 Beta 通道客户端。
@@ -25,7 +25,7 @@
 
 | 面 | 目标 | 主要依赖 | 失效表现 |
 |---|---|---|---|
-| 网络包 | `BBuildAndAsyncSendFrame`、`RecvPkt`、`UdpQueueEncrypt` | 入口地址、`CNetPacket` 布局、eMsg 与 job 名 | 票、请求码、统计、好友播报与家庭共享改写失效；布局读错可能崩溃 |
+| 网络包 | `BBuildAndAsyncSendFrame`、`RecvPkt`、`UdpQueueEncrypt` | 入口地址、`CNetPacket` 已知布局、eMsg 与 job 名 | 票、请求码、统计、好友播报与家庭共享改写失效；未知布局跳过入站帧并告警，不再按错位字段读写 |
 | IPC | `IPCProcessMessage` 与 IPC 表 | 六个方法的 `funcHash`、`argc` 等元数据 | 处理器不注册或响应解析失败，身份与票据改写停用 |
 | 包与许可 | `CheckAppOwnership`、`BuildDepotDependency`、`ConfigStoreGetBinary`、`DepotLicenseGate` | 入口地址与结构体字段 | 假许可、清单 GID 覆盖或密钥供给失效 |
 | 启动与回调 | `SpawnProcess`、`OptedInMask`、`GetAppIDForCurrentPipe`、`SendCallbackToPipe` | 启动路径与参数位置 | `-onlinefix` 解析、邀请回调或环境变量会话失效 |
@@ -37,7 +37,9 @@
 
 `Hooks_NetPacket.cpp` 的 `UnpackRaw` 对收发报文做两道保护：数据指针必须落在 `PlausiblePtr` 认可的用户态范围，而不只是非空，客户端布局错位时曾出现 `0xFFFFFFFF` 一类“非空但不可读”的哨兵值；报文长度需容纳固定头，且 `headerLength` 不超过剩余长度，比较用减法避免回绕。指针不合理只告警一次并跳过该帧解析、原样透传；超出内部上限的改写直接放弃，原帧照常处理。
 
-`Structs.h` 的 `static_assert` 保护声明与使用偏移一致，不检测真实客户端布局。运行时探测布局或用不透明结构代替手写偏移的方案尚未移植，因此包处理异常时先核对 `CNetPacket` 布局，再看签名表。改写报文的 `ReplaceRecvPacket` 与 `ReplaceSendPacket` 把新帧复制进固定大小环形缓冲区，缓冲区没有跨线程同步，约束见 [架构总览](../architecture.md)。
+`CNetPacket` 在 `Structs.h` 里只做前向声明，字段统一经 `Steam/NetPacket.h` 的 `NetPkt` 访问。已知候选表为现行布局 `{data=+0x10,size=+0x18}`（多两个每包版本戳）与 2026-10-14 前的旧布局 `{data=+0x08,size=+0x10}`，`static_assert` 约束表内偏移关系。`NetPkt::Read` 首次遇到入站包时按序探测：指针须为用户态对齐地址，长度在 `sizeof(MsgHdr)` 到 64 MiB 之间，`VirtualQuery` 确认整段已提交可读，且首部带 protobuf 标志、`headerLength` 不越界；通过后缓存布局索引，之后 `Read`/`Set` 直接读写对应字段。`RecvPkt`、`ReplaceRecvPacket`、Persona 注入及 Cloud/LegacyKey 队列投递都经这一层，不再直接访问字段。
+
+两种已知布局都未通过时，`RecvPkt` 在 `main.log` 告警一次并原样调用 Steam，跳过本帧的所有修改；不写数据也不解引用未验证的候选指针。改写报文的 `ReplaceRecvPacket` 与 `ReplaceSendPacket` 把新帧复制进固定大小环形缓冲区，缓冲区没有跨线程同步，约束见 [架构总览](../architecture.md)。离线自检只用合成包覆盖探测、缓存读写与未知布局拒绝，未用旧版客户端 DLL 或实机 Steam 验证。
 
 ## 签名表异常与 DepotLicenseGate
 
@@ -59,4 +61,5 @@
 
 - 镜像更新滞后时，新客户端哈希只能等待或手工放置正确表；表中的地址只对相应 DLL 哈希负责。
 - “家庭库横幅由哪个函数供数”“`FillInAppOverview` 是否参与新 UI 渲染”只有历史现象，源码无法判定。
-- 运行时布局探测与不透明结构方案尚未实现；SteamUI 行为变更必须实机验证。
+- 运行时布局探测只覆盖候选表里的两种偏移，离线自检通过不代表真实 Steam 收发包已验证；如果后续客户端再改布局，需要核对新偏移后加入候选表。
+- `NetPkt` 的探测与缓存只针对入站 `CNetPacket`；发送侧的 `BBuildAndAsyncSendFrame` 参数和 UDP 路径仍按调用约定直接读数据指针。SteamUI 行为变更必须实机验证。
