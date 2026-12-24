@@ -66,7 +66,7 @@ ZSteamTool 是注入 Steam 客户端的内核，共两个 DLL。用来解锁并�
 | `[log] level` | 日志级别。Debug 版写 `<Steam>\opensteamtool\*.log` |
 | `[lua] paths` | Lua 配置目录。非空时只扫描这里（GUI 改「Lua 路径」会自动写入本行并热重载），留空则用默认 `<Steam>\config\lua` |
 | `[inject]` | 可选的游戏进程注入，默认关 |
-| `[cloud]` | 可选云存档重定向，需自备 `cloud_redirect.dll`，默认关 |
+| `[cloud]` | 可选云存档重定向，默认关；OSTGUI 云存档页可部署随包 DLL 并写 Steam 760 配置，独立部署时自备 |
 | `[presence]` | 未拥有游戏对好友的显示方式。`display = "spacewar"`（默认）播报真实游戏名，`"none"` 跳过全部广播改写，仅用于排查 |
 | `[onlinefix]` | `env_session = true`（默认）按宿主会话的身份工作，可与 Steam 官方大厅互通；`false` 只保留 `-onlinefix` 命令行路线 |
 | `[family] experimental_concurrent` | 家庭共享并发实验，默认 `false`。手动设为 `true` 并重启 Steam 才启用；只影响纯家庭共享（不走 Lua 假入库），服务端是否放行未验证 |
@@ -74,7 +74,7 @@ ZSteamTool 是注入 Steam 客户端的内核，共两个 DLL。用来解锁并�
 
 ## 可选外部组件：CloudRedirect（云存档重定向）
 
-`[cloud]` 是可选功能，需要自备 `cloud_redirect.dll` 放到 Steam 根目录（见 [`opensteamtool.example.toml`](opensteamtool.example.toml) 的 `[cloud]` 段），默认关闭。本仓库只含自己的宿主 shim（`src/Utils/CloudRedirect/CloudRedirectHost.*`），不含它的源码。
+`[cloud]` 是可选功能，默认关闭。OSTGUI 的「云存档」页提供 Steam 760 入口，校验并部署内嵌的 v2.7.0 `cloud_redirect.dll`，写入用户配置与 DLL 总闸；仅部署内核时需自备 DLL（见 [`opensteamtool.example.toml`](opensteamtool.example.toml) 的 `[cloud]` 段）。本仓库只含宿主 shim（`src/Utils/CloudRedirect/CloudRedirectHost.*`），不含引擎源码或二进制。启用后只把无有效许可的 Lua AppID 交给 CloudRedirect，真拥有与家庭共享游戏维持 Steam 官方云；许可状态变化会异步刷新注册集合。
 
 原作者仓库 `Selectively11/CloudRedirect` 已于 2026-10-16 删除，作者不可达。出处：
 
@@ -86,7 +86,7 @@ ZSteamTool 是注入 Steam 客户端的内核，共两个 DLL。用来解锁并�
 
 它的实现按特征码 hook `steamclient64.dll`，Steam 客户端大更新后可能失效，原作者不会再有修复，需要用上面的源码自行构建（MIT，`cmake -B build -G "Visual Studio 17 2022" -A x64` → `build/Release/cloud_redirect.dll`）。
 
-本项目不附带任何 `cloud_redirect.dll` 副本。自备 DLL 时留意来源：第三方改版可能改过行为，例如把重定向做到别的通道，与参照源码构建出来的不等价。
+本内核仓库不附带任何 `cloud_redirect.dll` 副本。OSTGUI 主程序内嵌 huanyuejue/CloudRedirect v2.7.0 发布成品，由云存档页按 SHA-256 校验后部署；独立部署内核时自备 DLL 需留意来源：第三方改版可能改过行为，例如把重定向做到别的通道，与参照源码构建出来的不等价。
 
 ## 构建
 

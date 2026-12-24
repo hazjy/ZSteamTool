@@ -253,6 +253,18 @@ if(MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
+# Offline checks for CloudRedirect host license filtering and playtime merge.
+# Build: cmake --build build --config Release --target cloud_redirect_policy_selftest
+# ---------------------------------------------------------------------------
+add_executable(cloud_redirect_policy_selftest EXCLUDE_FROM_ALL
+    tests/cloud_redirect_policy_selftest.cpp
+)
+target_include_directories(cloud_redirect_policy_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(cloud_redirect_policy_selftest PRIVATE /utf-8)
+endif()
+
+# ---------------------------------------------------------------------------
 # xinput1_4.dll hijack — loads OpenSteamTool.dll when the host is steam.exe.
 # ---------------------------------------------------------------------------
 add_library(xinput1_4 SHARED

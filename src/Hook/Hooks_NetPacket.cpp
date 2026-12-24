@@ -12,6 +12,7 @@
 #include "Utils/Tickets/EticketClient.h"
 #include "Utils/Support/FnvHash.h"
 #include "Utils/CloudRedirect/CloudRedirectHost.h"
+#include "Utils/CloudRedirect/CloudRedirectPolicy.h"
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -175,6 +176,7 @@ namespace {
     // ── Hash constants for target_job_name dispatch ─────────────
     constexpr uint32 HASH_JOB_NotifyRunningApps = Fnv1aHash("FamilyGroupsClient.NotifyRunningApps#1");
     constexpr uint32 HASH_JOB_GetUserStats = Fnv1aHash("Player.GetUserStats#1");
+    constexpr uint32 HASH_JOB_ClientGetLastPlayedTimes = Fnv1aHash("Player.ClientGetLastPlayedTimes#1");
     constexpr uint32 HASH_JOB_GetManifestRequestCode = Fnv1aHash("ContentServerDirectory.GetManifestRequestCode#1");
     // Master-server查询族（服务器浏览器）：body 结构不在我们的 IDL 里，见 HandleSend_GameServersJob。
     constexpr uint32 HASH_JOB_GameServersMasterQuery = Fnv1aHash("GameServers.MasterServerQuery#1");
@@ -463,6 +465,100 @@ namespace Hooks_NetPacket_UserStats {
     }
 
 } // namespace Hooks_NetPacket_UserStats
+
+
+// ════════════════════════════════════════════════════════════════
+//  Hooks_NetPacket_Playtime
+//
+//  Incoming: CPlayer_GetLastPlayedTimes_Response (eMsg 147, target job name
+//  Player.ClientGetLastPlayedTimes#1). Merge CR_GetPlaytime() into the official
+//  response so unowned Lua games show their cloud-backed playtime in the
+//  library. Officially owned / family-shared games are never touched.
+//
+//  This is deliberately host-side: CR 2.7.0 also has a slot5 hook for this RPC,
+//  but it only fires when that vtable path is taken; the RecvPkt merge keeps
+//  working on the normal 147 path and is idempotent for an app already present
+//  in games[] (updates in place, never appends a duplicate appid).
+// ════════════════════════════════════════════════════════════════
+namespace Hooks_NetPacket_Playtime {
+
+    void HandleRecv_ClientGetLastPlayedTimesResponse(const uint8* pBody, uint32 cbBody)
+    {
+        if (!CloudRedirectHost::IsActive()) return;
+
+        CPlayer_GetLastPlayedTimes_Response resp;
+        if (!resp.ParseFromArray(pBody, cbBody)) {
+            LOG_NETPACKET_WARN("Player::ClientGetLastPlayedTimes response: failed to ParseFromArray");
+            return;
+        }
+
+        // Existing games are updated in place. Collect the pointers first and
+        // only call add_games() in a second pass, so no earlier Game* can be
+        // invalidated by a repeated-field growth.
+        std::unordered_map<int32_t, CPlayer_GetLastPlayedTimes_Response::Game*> existing;
+        existing.reserve(static_cast<size_t>(resp.games_size()));
+        for (int i = 0; i < resp.games_size(); ++i)
+            existing[resp.games(i).appid()] = resp.mutable_games(i);
+
+        const std::vector<uint32_t> candidates = CloudRedirectHost::GetRedirectedAppIds();
+        const auto updates = CloudRedirectPolicy::PlanPlaytimeMerge(
+            candidates,
+            [](uint32_t appId) { return Hooks_Package::HasValidLicense(appId); },
+            [&existing](uint32_t appId) {
+                return existing.find(static_cast<int32_t>(appId)) != existing.end();
+            },
+            [](uint32_t appId, CloudRedirectPolicy::PlaytimeInfo* out) {
+                return CloudRedirectHost::GetPlaytime(appId, out);
+            });
+        if (updates.empty()) return;
+
+        auto apply = [](CPlayer_GetLastPlayedTimes_Response::Game* game,
+                        const CloudRedirectPolicy::PlaytimeUpdate& update) {
+            const auto& pt = update.info;
+            game->set_appid(static_cast<int32_t>(update.appId));
+            game->set_last_playtime(pt.lastPlayedTime);
+            game->set_playtime_2weeks(static_cast<int32_t>(pt.minutesLastTwoWeeks));
+            game->set_playtime_forever(static_cast<int32_t>(pt.minutesForever));
+            if (pt.playtimeWindows) game->set_playtime_windows_forever(static_cast<int32_t>(pt.playtimeWindows));
+            if (pt.playtimeMac)     game->set_playtime_mac_forever(static_cast<int32_t>(pt.playtimeMac));
+            if (pt.playtimeLinux)   game->set_playtime_linux_forever(static_cast<int32_t>(pt.playtimeLinux));
+        };
+
+        uint32_t updated = 0;
+        uint32_t added = 0;
+        for (const auto& update : updates) {
+            if (!update.existing) continue;
+            auto* game = existing[static_cast<int32_t>(update.appId)];
+            apply(game, update);
+            ++updated;
+            LOG_NETPACKET_DEBUG("Player::ClientGetLastPlayedTimes response: updated appid={} (forever={}m, last={})",
+                                 update.appId, update.info.minutesForever, update.info.lastPlayedTime);
+        }
+        for (const auto& update : updates) {
+            if (update.existing) continue;
+            apply(resp.add_games(), update);
+            ++added;
+            LOG_NETPACKET_DEBUG("Player::ClientGetLastPlayedTimes response: added appid={} (forever={}m, last={})",
+                                 update.appId, update.info.minutesForever, update.info.lastPlayedTime);
+        }
+
+        const size_t newSize = resp.ByteSizeLong();
+        if (newSize > sizeof(g_NewBody)) {
+            LOG_NETPACKET_WARN("Player::ClientGetLastPlayedTimes response: merged body too large ({} bytes)",
+                               newSize);
+            return;
+        }
+        if (!resp.SerializeToArray(g_NewBody, static_cast<int>(sizeof(g_NewBody)))) {
+            LOG_NETPACKET_WARN("Player::ClientGetLastPlayedTimes response: failed to SerializeToArray merged body");
+            return;
+        }
+        g_cbNewBody = static_cast<uint32>(newSize);
+        g_NeedReplaceBody = true;
+        LOG_NETPACKET_INFO("Player::ClientGetLastPlayedTimes response: merged {} playtime app(s) ({} updated, {} added)",
+                           updates.size(), updated, added);
+    }
+
+} // namespace Hooks_NetPacket_Playtime
 
 
 // ════════════════════════════════════════════════════════════════
@@ -1913,6 +2009,10 @@ namespace {
 
         case HASH_JOB_GetUserStats:
             Hooks_NetPacket_UserStats::HandleRecv_GetUserStatsResponse(pHdr, cbHdr, pBody, cbBody);
+            return;
+
+        case HASH_JOB_ClientGetLastPlayedTimes:
+            Hooks_NetPacket_Playtime::HandleRecv_ClientGetLastPlayedTimesResponse(pBody, cbBody);
             return;
 
         case HASH_JOB_GetManifestRequestCode:

@@ -4,10 +4,14 @@
 #include "Utils/Config/Config.h"
 #include "Utils/Config/LuaConfig.h"
 #include "Utils/Logging/Log.h"
+#include "Hook/Hooks_Package.h"
 
 #include <atomic>
+#include <condition_variable>
+#include <exception>
 #include <filesystem>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace CloudRedirectHost {
@@ -31,11 +35,23 @@ namespace {
     using CR_NotifyAppRunning_t  = void (*)(uint32_t, bool);
     using CR_NotifyStatsStored_t = void (*)(uint32_t);
     using CR_GetAchievements_t    = uint32_t (*)(uint32_t, CloudRedirectHost::AchievementBlock*, uint32_t);
+    using CR_GetPlaytime_t        = bool (*)(uint32_t, CloudRedirectHost::PlaytimeInfo*);
     using CR_InstallVtableHooks_t = bool (*)();
 
     std::mutex        g_mutex;
     std::atomic<bool> g_active{false};
     OSTPlatform::DynamicLibrary::ModuleHandle g_module = nullptr;
+    std::mutex        g_appsMutex;
+    std::vector<uint32_t> g_registeredApps;   // license-filtered snapshot pushed to CR
+
+    // License state can change after Initialize (CheckAppOwnership discovers a
+    // truly owned or family-shared app). Re-push CR_SetApps on a private worker
+    // instead of calling CR from inside Steam's license hook or a CR callback.
+    std::mutex              g_syncMutex;
+    std::condition_variable g_syncCv;
+    bool                    g_syncPending = false;
+    bool                    g_syncStop = false;
+    std::thread*            g_syncThread = nullptr;   // heap-owned; joined on shutdown
 
     CR_InitCloudSave_t     g_initCloudSave     = nullptr;
     CR_HandleCloudRpc_t    g_handleCloudRpc    = nullptr;
@@ -47,6 +63,7 @@ namespace {
     CR_NotifyAppRunning_t   g_notifyAppRunning   = nullptr;
     CR_NotifyStatsStored_t  g_notifyStatsStored  = nullptr;
     CR_GetAchievements_t    g_getAchievements    = nullptr;
+    CR_GetPlaytime_t        g_getPlaytime        = nullptr;
     CR_InstallVtableHooks_t g_installVtableHooks = nullptr;
 
     // Routes CloudRedirect's notifications into OpenSteamTool's log instead of
@@ -81,6 +98,43 @@ namespace {
             return false;
         }
         return true;
+    }
+
+    bool IsLicensed(uint32_t appId) {
+        return Hooks_Package::HasValidLicense(appId);
+    }
+
+    // Every path that feeds or queries CR uses this filter: truly owned and
+    // family-shared games stay on Steam's official Cloud/stats path.
+    std::vector<uint32_t> CollectRedirectedAppIds() {
+        const std::vector<AppId_t> depots = LuaConfig::GetAllDepotIds();
+        const std::vector<uint32_t> candidates(depots.begin(), depots.end());
+        return CloudRedirectPolicy::FilterRedirectedApps(candidates, [](uint32_t appId) {
+            return IsLicensed(appId);
+        });
+    }
+
+    void PublishRegisteredApps(const std::vector<uint32_t>& appIds) {
+        std::lock_guard lock(g_appsMutex);
+        g_registeredApps = appIds;
+    }
+
+    void AppSetSyncWorkerMain() {
+        for (;;) {
+            {
+                std::unique_lock lock(g_syncMutex);
+                g_syncCv.wait(lock, [] { return g_syncPending || g_syncStop; });
+                if (g_syncStop) return;
+                g_syncPending = false;
+            }
+            try {
+                SyncAppSet();
+            } catch (const std::exception& e) {
+                LOG_ERROR("CloudRedirect: app-set resync failed: {}", e.what());
+            } catch (...) {
+                LOG_ERROR("CloudRedirect: app-set resync failed with unknown exception");
+            }
+        }
     }
 
 } // namespace
@@ -130,6 +184,7 @@ void Initialize(const char* steamInstallPath) {
     ResolveSymbol(g_module, "CR_NotifyAppRunning",   g_notifyAppRunning);
     ResolveSymbol(g_module, "CR_NotifyStatsStored",  g_notifyStatsStored);
     ResolveSymbol(g_module, "CR_GetAchievements",    g_getAchievements);
+    ResolveSymbol(g_module, "CR_GetPlaytime",        g_getPlaytime);
     ResolveSymbol(g_module, "CR_InstallVtableHooks", g_installVtableHooks);
 
     if (!g_initCloudSave(steamInstallPath, &CloudNotify)) {
@@ -148,8 +203,8 @@ void Initialize(const char* steamInstallPath) {
     }
 
     // Push the current unlocked-app set without re-locking g_mutex.
-    std::vector<AppId_t> depots = LuaConfig::GetAllDepotIds();
-    std::vector<uint32_t> appIds(depots.begin(), depots.end());
+    const std::vector<uint32_t> appIds = CollectRedirectedAppIds();
+    PublishRegisteredApps(appIds);
     g_setApps(appIds.empty() ? nullptr : appIds.data(),
               static_cast<uint32_t>(appIds.size()));
     LOG_INFO("CloudRedirect: registered {} redirected app(s)", appIds.size());
@@ -161,16 +216,44 @@ void Initialize(const char* steamInstallPath) {
         else
             LOG_WARN("CloudRedirect: vtable hook install failed, using packet-layer path");
     }
+
+    // Start after the initial SetApps: later license/sharing discoveries request
+    // a resync from a worker thread, never from inside CheckAppOwnership.
+    {
+        std::lock_guard syncLock(g_syncMutex);
+        g_syncStop = false;
+    }
+    try {
+        g_syncThread = new std::thread(&AppSetSyncWorkerMain);
+    } catch (const std::exception& e) {
+        g_syncThread = nullptr;
+        LOG_WARN("CloudRedirect: app-set resync worker start failed: {}", e.what());
+    } catch (...) {
+        g_syncThread = nullptr;
+        LOG_WARN("CloudRedirect: app-set resync worker start failed with unknown exception");
+    }
 }
 
 void SyncAppSet() {
+    // Serialize with Initialize/Shutdown: SetApps and the cached snapshot must
+    // describe the same LuaConfig generation, and no re-sync may enter CR once
+    // Shutdown has cleared g_active.
+    std::lock_guard lock(g_mutex);
     if (!g_active.load(std::memory_order_acquire) || !g_setApps) return;
 
-    std::vector<AppId_t> depots = LuaConfig::GetAllDepotIds();
-    std::vector<uint32_t> appIds(depots.begin(), depots.end());
+    const std::vector<uint32_t> appIds = CollectRedirectedAppIds();
+    PublishRegisteredApps(appIds);
     g_setApps(appIds.empty() ? nullptr : appIds.data(),
               static_cast<uint32_t>(appIds.size()));
     LOG_DEBUG("CloudRedirect: re-synced redirected app set ({} app(s))", appIds.size());
+}
+
+void RequestAppSetSync() {
+    if (!g_active.load(std::memory_order_acquire)) return;
+    std::lock_guard lock(g_syncMutex);
+    if (g_syncStop) return;
+    g_syncPending = true;
+    g_syncCv.notify_one();
 }
 
 bool IsActive() {
@@ -179,6 +262,7 @@ bool IsActive() {
 
 bool IsApp(uint32_t appId) {
     if (!g_active.load(std::memory_order_acquire) || !g_isApp) return false;
+    if (appId == 0 || IsLicensed(appId)) return false;
     return g_isApp(appId);
 }
 
@@ -187,6 +271,7 @@ bool HandleCloudRpc(const char* method, uint32_t appId, uint32_t accountId,
                     uint8_t* respBuf, uint32_t respMaxLen,
                     uint32_t* respLen, int32_t* eresult) {
     if (!g_active.load(std::memory_order_acquire) || !g_handleCloudRpc) return false;
+    if (appId == 0 || IsLicensed(appId)) return false;
     return g_handleCloudRpc(method, appId, accountId, reqBody, reqLen,
                             respBuf, respMaxLen, respLen, eresult);
 }
@@ -198,22 +283,75 @@ void SetAccountId(uint32_t accountId) {
 
 void NotifyAppRunning(uint32_t appId, bool running) {
     if (!g_active.load(std::memory_order_acquire) || !g_notifyAppRunning) return;
+    if (appId == 0 || IsLicensed(appId)) return;
     g_notifyAppRunning(appId, running);
 }
 
 void NotifyStatsStored(uint32_t appId) {
     if (!g_active.load(std::memory_order_acquire) || !g_notifyStatsStored) return;
+    if (appId == 0 || IsLicensed(appId)) return;
     g_notifyStatsStored(appId);
 }
 
 uint32_t GetAchievements(uint32_t appId, AchievementBlock* out, uint32_t maxBlocks) {
     if (!g_active.load(std::memory_order_acquire) || !g_getAchievements) return 0;
-    return g_getAchievements(appId, out, maxBlocks);
+    if (appId == 0 || !out || maxBlocks == 0 || IsLicensed(appId)) return 0;
+    try {
+        return g_getAchievements(appId, out, maxBlocks);
+    } catch (const std::exception& e) {
+        LOG_ERROR("CloudRedirect: CR_GetAchievements({}) failed: {}", appId, e.what());
+        return 0;
+    } catch (...) {
+        LOG_ERROR("CloudRedirect: CR_GetAchievements({}) failed with unknown exception", appId);
+        return 0;
+    }
+}
+
+bool GetPlaytime(uint32_t appId, PlaytimeInfo* out) {
+    if (!out) return false;
+    *out = {};
+    if (!g_active.load(std::memory_order_acquire) || !g_getPlaytime) return false;
+    if (appId == 0 || IsLicensed(appId)) return false;
+    try {
+        return g_getPlaytime(appId, out);
+    } catch (const std::exception& e) {
+        LOG_ERROR("CloudRedirect: CR_GetPlaytime({}) failed: {}", appId, e.what());
+        *out = {};
+        return false;
+    } catch (...) {
+        LOG_ERROR("CloudRedirect: CR_GetPlaytime({}) failed with unknown exception", appId);
+        *out = {};
+        return false;
+    }
+}
+
+std::vector<uint32_t> GetRedirectedAppIds() {
+    if (!g_active.load(std::memory_order_acquire)) return {};
+    std::lock_guard lock(g_appsMutex);
+    return g_registeredApps;
 }
 
 void Shutdown() {
-    std::lock_guard lock(g_mutex);
-    if (!g_active.exchange(false)) return;
+    {
+        std::lock_guard lock(g_mutex);
+        if (!g_active.exchange(false)) return;
+        {
+            std::lock_guard appsLock(g_appsMutex);
+            g_registeredApps.clear();
+        }
+    }
+    // Stop and join the resync worker before CR tears down. g_mutex is not held
+    // here, so a worker already inside SyncAppSet can finish and observe inactive.
+    {
+        std::lock_guard syncLock(g_syncMutex);
+        g_syncStop = true;
+    }
+    g_syncCv.notify_all();
+    if (g_syncThread) {
+        if (g_syncThread->joinable()) g_syncThread->join();
+        delete g_syncThread;
+        g_syncThread = nullptr;
+    }
     if (g_shutdownFn) g_shutdownFn();
     LOG_INFO("CloudRedirect: shut down");
 }

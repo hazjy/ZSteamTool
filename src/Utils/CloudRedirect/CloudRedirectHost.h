@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
+
+#include "CloudRedirectPolicy.h"
 
 // Hosts CloudRedirect's prebuilt cloud_redirect.dll inside the Steam process and
 // drives its third-party client API (see CloudRedirect/src/common/cr_api.h):
@@ -21,6 +24,11 @@ namespace CloudRedirectHost {
     // hot-reload so the redirected set tracks addappid() changes.
     void SyncAppSet();
 
+    // Ask the background resync worker to re-push the set. Safe from inside
+    // Steam's CheckAppOwnership hook: it only sets a flag and never calls into
+    // CloudRedirect or takes the init/shutdown mutex on the caller's thread.
+    void RequestAppSetSync();
+
     // True once the DLL is loaded and CR_InitCloudSave succeeded.
     bool IsActive();
 
@@ -37,6 +45,17 @@ namespace CloudRedirectHost {
     void SetAccountId(uint32_t accountId);
     void NotifyAppRunning(uint32_t appId, bool running);
     void NotifyStatsStored(uint32_t appId);
+
+    // Playtime snapshot for an unowned Lua app, from CloudRedirect's stats
+    // store. Returns false when CR is inactive/does not export the entry point,
+    // the app holds a valid Steam license, or CR has no playtime for the app.
+    using PlaytimeInfo = CloudRedirectPolicy::PlaytimeInfo;
+    bool GetPlaytime(uint32_t appId, PlaytimeInfo* out);
+
+    // Snapshot of the license-filtered app IDs currently pushed to CR. Empty
+    // when CR is inactive. Used to merge playtime into 147 responses without
+    // re-reading LuaConfig from the network thread.
+    std::vector<uint32_t> GetRedirectedAppIds();
 
     struct AchievementBlock {
         uint32_t statId;

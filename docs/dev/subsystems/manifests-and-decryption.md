@@ -17,6 +17,8 @@ Lua 通过 `addappid(depotId [, flag] [, key64])` 登记 AppId 或 depot：第 1
 
 统计相关出站请求由 `Hooks_NetPacket_UserStats` 改写：`Player.GetUserStats#1` 只处理不带 `sha_schema` 且 App 受 Lua 管辖的请求，记录 `jobid_source` 到 AppId 的映射并把 `steamid` 换成目标 SteamID；`CMsgClientGetUserStats` 强制 `schema_local_version=-1` 并替换 `steam_id_for_user`。入站对应响应按 App 归属改写结果：147 响应置成功并按匹配的 job 清空 `stats`；819 响应清空 `stats` 与 `achievement_blocks`、置成功，并在 CloudRedirect 活动时回填其成就数据。目标 SteamID 优先取 Lua `setStat`，其次在 `[stats] enable_api=true` 时向源码内置 HTTPS 接口查询并缓存，最后回退代码内默认值；源码中的统计域名与示例配置、根 README 的注释不同，以 `StatsClient.cpp` 为准。
 
+`Player.ClientGetLastPlayedTimes#1` 的入站 147 由 `Hooks_NetPacket_Playtime` 读取：CloudRedirect 活动时对 `CloudRedirectHost::GetRedirectedAppIds()` 返回的无有效许可 Lua App 调用 `CR_GetPlaytime`，有数据时按 appid 原地更新已有 `games` 项或追加缺失项并写回 `games` 的 `appid`、`last_playtime`、`playtime_2weeks`、`playtime_forever` 与平台时长字段，不修改 `first_playtime` 等其它字段；已存在项按 appid 去重，重复候选和零值数据跳过。该路径不依赖 CloudRedirect 的 slot5 回填。`[cloud]` 的 App 集合只收无有效许可的 Lua AppID：`LuaConfig::IsOwned` 或 `Hooks_Package::IsSharedLicense` 命中的游戏在注册集合、`IsApp`、`HandleCloudRpc`、`Notify*`、`GetAchievements` 与 `GetPlaytime` 均被排除，避免覆盖自购/家庭共享游戏的官方云存档与时长。初始化后 `CheckAppOwnership` 首次识别真拥有、或共享许可增删时，`CloudRedirectHost::RequestAppSetSync` 只登记请求，由宿主私有 worker 重新执行 `CR_SetApps`，不在许可钩子或 CR 回调内重入；`CR_GetPlaytime`/`CR_GetAchievements` 以 try/catch 隔离异常。实际 760 客户端是否同时触发 CR 的 slot5 回填、是否出现重复 appid 或库页时延，属于实机未验证边界。
+
 ## 清单 GID 覆盖
 
 `setmanifestid(depotId, gidString [, size])` 以十进制字符串指定清单 GID，`size` 被忽略并恒为 0。覆盖按来源文件保存，同一 depot 由多个文件覆盖时取最近解析的文件，卸载后回退或移除。

@@ -5,6 +5,7 @@
 #include "dllmain.h"
 #include "Utils/HookSupport/VehCommon.h"
 #include "Utils/SteamMetadata/PatternLoader.h"
+#include "Utils/CloudRedirect/CloudRedirectHost.h"
 #include "OSTPlatform/include/Memory.h"
 #include <atomic>
 #include <cstdint>
@@ -247,13 +248,19 @@ namespace {
         // 先记原始共享状态再动 pOwn：下面的注入分支会改写这些标记，不记就丢了。
         // 每次调用都同步写入/移除 —— 出借者收回后 Steam 会重查，此时标记消失，
         // 若不跟着移除就会被永久误判为共享。
+        bool sharedStateChanged = false;
         {
             std::lock_guard<std::mutex> lock(g_licenseMutex);
             if (pOwn && (pOwn->bFamilyShared || pOwn->bBorrowed))
-                g_sharedLicenseApps.insert(appId);
+                sharedStateChanged = g_sharedLicenseApps.insert(appId).second;
             else
-                g_sharedLicenseApps.erase(appId);
+                sharedStateChanged = g_sharedLicenseApps.erase(appId) != 0;
         }
+        // A license-state flip changes whether this Lua app may use CR. Queue the
+        // SetApps refresh on CloudRedirectHost's worker: CheckAppOwnership can run
+        // on Steam's license thread and must not call into CR while it is dispatching.
+        if (sharedStateChanged && LuaConfig::HasDepot(appId, false))
+            CloudRedirectHost::RequestAppSetSync();
 
         // 记下出借方归属。必须排在下面清标记之前：清完就再也认不出来了。
         if (pOwn && (pOwn->bFamilyShared || pOwn->bBorrowed) && pOwn->SteamId32 != 0) {
@@ -287,6 +294,7 @@ namespace {
             const bool knownShared = HasFamilySharedOwner(appId);
             if (result && pOwn->ExistInPackageNums > 1 && !borrowed && !knownShared) {
                 LuaConfig::MarkOwned(appId);
+                CloudRedirectHost::RequestAppSetSync();
                 pOwn->ReleaseState = EAppReleaseState::Released;
                 LOG_PACKAGE_INFO("FakeLicense: AppId={} 自己拥有，按正版处理", appId);
                 return result;
