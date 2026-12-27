@@ -1,7 +1,7 @@
 # 客户端适配
 
 > 适用范围：Steam 客户端更新后排查 Hook 失效、包解析异常、入库不显示或界面行为不符时。
-> 最近核对：2026-12-24，`PatternLoader`、`RemoteToml`、`IPCLoader`、`Hooks_Package`、`Hooks_SteamUI`、`Hooks_NetPacket`、`Structs.h`、`Steam/NetPacket.h` 与 `tools/diag/`。
+> 最近核对：2026-12-26，`PatternLoader`、`RemoteToml`、`IPCLoader`、`Hooks_Package`、`Hooks_SteamUI`、`Hooks_Misc`、`Hooks_NetPacket`、`PicsRequest.h`、`Structs.h`、`Steam/NetPacket.h` 与 `tools/diag/`。
 
 ## 签名表如何决定 Hook 面
 
@@ -49,13 +49,14 @@
 
 ## 库可见性与 SteamUI 不变量
 
-注入许可不等于进入库。条目是否显示由 steamui 的 `CSteamApp.OwnershipFlags` 决定，只改客户端许可不会让未安装的 App 自动生成 overview。`Hooks_SteamUI` 的约束：
+注入许可不等于进入库。条目是否显示由 steamui 的 `CSteamApp.OwnershipFlags` 决定，只改客户端许可不会让未安装的 App 自动生成 overview。热重载新增的 App 还要有 appinfo 才建得出 `CSteamApp`：`Hooks_NetPacket_AccessToken::HandleSend` 在出站 PICS 8903 中把 Lua 配置的 ID 与 token 补进同一原生请求，保留原 job、sequence、packages、single_response 与 `meta_data_only`。**不能把 `meta_data_only=true` 改成完整数据请求**：2026-12-26 实机中把约 101 个原始 App 的元数据请求改成完整请求（补后 166–180 项），Steam 原生 `appinfo_log` 记录 `UpdatesJob: finished Timeout` 并约 20 秒后才重试，入库反而稳定慢约 22 秒；保留 `meta_data_only=true` 时原生自行完成 HTTP 拉取。入站 8904 按实际线格式解析（apps=1、unknown_appids=2、packages=3、unknown_packageids=4），供 `Hooks_Misc` 与 SteamUI 使用。`Hooks_SteamUI` 的约束：
 
-- 新增由 `QueueAdditions` 排队，`CSteamUIAppControllerRunFrame` 每帧最多处理 64 个，界面线程调用 `GetAppByID(id, false)`。找到后清 `LicenseLocked`，在没有 `OwnsLicense`、`FreeLicense`、`SharedLicense` 时补 `OwnsLicense|LicensePermanent`，按 Lua 记录的修改时间恢复 `PurchasedTime`，再以 `AddedOrCreated` 调用 `MarkAppChange`。`FillInAppOverview` 对 Lua App 做同样补写。
-- 绝不调用 `GetAppByID(id, true)` 创建条目：没有 appinfo 的空壳 `CSteamApp` 会触发未初始化断言并产生崩溃转储。查找不到时保留 30 秒宽限期重试，超时才放弃并告警；纯 depot id 本就不会出现在 appinfo 中，超时属正常。
+- `Hooks_Misc::IsAppInfoId` 以本地 appinfo 中的 `common/name` 为 App 判据，`IsDepotOnlyId` 只认 8904 `unknown_appids` 明确分类的 ID；`CAppData` 的非空 hash 对 depot 也有，不能当 App 判据。`Hooks_Misc::GetOrAddAppData` 只负责捕获 `CAppInfoCache`，并对配置 ID 首次读到非空 appinfo 数据时再 `QueueAdditions` 一次，让新增在 appinfo 真正刷新后重新标变更。
+- 新增由 `QueueAdditions` 排队，`CSteamUIAppControllerRunFrame` 每帧最多处理 64 个。`DrainAdditions` 遇到未确认的 ID：明确 depot-only 的直接丢弃，其余留在 `g_waitingForAppInfo`，不按时间重试；8904 的 `apps` 记录会对仍未确认的配置 ID 重新入队，`GetOrAddAppData` 的首次数据观测再触发一次。名称查询命中只说明本地已有 App 记录，不写入 depot 分类，也不阻止后续 `GetOrAddAppData` 再排队。
+- 确认 appinfo 后，界面线程对已存在的 `CSteamApp` 先清 `LicenseLocked`，在没有 `OwnsLicense`、`FreeLicense`、`SharedLicense` 时补 `OwnsLicense|LicensePermanent`，按 Lua 记录的修改时间恢复 `PurchasedTime`，再以 `AddedOrCreated` 调用 `MarkAppChange`；条目尚未建立时不要求 `GetAppByID` 返回非空，绝不调用 `GetAppByID(id, true)`。`FillInAppOverview` 在原生生成 overview 时对 Lua App 补同样的许可位。
 - 移除会跳过重新加入的 App 和仍有有效许可（真拥有或家庭共享）的 App。`RunFrame` 再次检查 `HasValidLicense`，清空 `OwnershipFlags`，对已卸载 App 记入待补集合并以 `AppInfoOrConfig` 通知。`BuildCompleteAppOverviewChange` 把待补 id 追加进 `removed_appid`，成功追加后才清空；留着旧标记会让后续全量重建忽略同批新增，表现为删过 Lua 后新入库游戏要重启才显示。
 
-`AddedOrCreated` 与 `AppInfoOrConfig` 的区别、以及清理 `removed_appid` 的原因来自既有实测，本轮只核对源码调用与注释，未实机复测。判断新增是否生效可查 `steamui.log` 的入队、推送、超时放弃与移除记录，以及 `package.log` 的许可标记；是否显示在界面仍需肉眼确认。
+`AddedOrCreated` 与 `AppInfoOrConfig` 的区别、以及清理 `removed_appid` 的原因来自既有实测。判断新增是否生效可查 `pics.log` 的请求改写与 8904 分类、`misc.log` 的 `GetOrAddAppData` 观测、`steamui.log` 的入队/等待/推送记录、`package.log` 的许可标记，以及 Steam 的 `logs/appinfo_log.txt` 中 UpdatesJob 是否 Timeout；是否显示在界面仍需肉眼确认。2026-12-26 实机确认强制完整数据会触发超时；2026-12-27 Debug 实机复测保留 `meta_data_only=true` 的修正：两个新 App 热重载后原生 appinfo 正常完成下载，随后进入库，未再出现 `UpdatesJob Timeout`。
 
 ## 未确认与边界
 

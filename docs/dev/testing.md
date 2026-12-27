@@ -1,7 +1,7 @@
 # 构建、部署与验证
 
 > 适用范围：搭建环境、生成 Debug/Release 部署件、判读日志、运行自检与手工验证。
-> 最近核对：2026-12-24，`build.bat`、`src/CMakeLists.txt`、`src/Utils/Logging/`、`src/tests/`、`tools/`、`.github/workflows/`。
+> 最近核对：2026-12-26，`build.bat`、`src/CMakeLists.txt`、`src/Utils/Logging/`、`src/tests/`、`src/Utils/SteamMetadata/PicsRequest.h`、`tools/`、`.github/workflows/`。
 
 ## 构建
 
@@ -31,21 +31,23 @@
 
 ## 自检与排查工具
 
-仓库有三个不依赖 Steam 与网络的离线自检，均构建到 `build\Release\`；输出 `...: PASS` 且退出码 0 表示通过：
+仓库有四个不依赖 Steam 与网络的离线自检，均构建到 `build\Release\`；输出 `...: PASS` 且退出码 0 表示通过：
 
 ```powershell
-cmake --build build --config Release --target family_policy_selftest kernel_utils_selftest cloud_redirect_policy_selftest
+cmake --build build --config Release --target family_policy_selftest kernel_utils_selftest cloud_redirect_policy_selftest pics_policy_selftest
 .\build\Release\family_policy_selftest.exe
 .\build\Release\kernel_utils_selftest.exe
 .\build\Release\cloud_redirect_policy_selftest.exe
+.\build\Release\pics_policy_selftest.exe
 Write-Output $LASTEXITCODE
 ```
 
 - `family_policy_selftest`：只验证 `OwnershipQualifies` 与 `ShouldRewriteOwner` 两个纯判定函数，不验证 Hook 安装、服务端是否接受报文或是否断线。它的断言在 Release 下也保持启用（CMake 加 `/UNDEBUG`）。
 - `kernel_utils_selftest`：验证 `NetPkt` 对现行、旧版、第三种未知布局与坏首部的处理、缓存读写，以及 `ManifestDepotRetry` 的原因分类优先级和 2/10/30 s 调度。用始终启用的 `CHECK` 宏，曾把调度断言故意改错确认进程非零退出后恢复。
 - `cloud_redirect_policy_selftest`：验证 `CloudRedirectPolicy::FilterRedirectedApps` 的去零、去重、保留输入顺序，以及 `PlanPlaytimeMerge` 对无许可 App 的筛选、已存在 App 的原地更新/不存在 App 的追加标记、全零数据跳过和“先过滤 license 再调用 `CR_GetPlaytime`”的调用顺序。它不验证 `cloud_redirect.dll` 的导出解析、147 报文改写、protobuf 字段兼容或真实游玩时长是否在库页显示。
+- `pics_policy_selftest`：用独立线格式夹具验证 8904 响应字段号、未知 ID 与截断拒绝，以及 `PicsRequest::Amend` 的补缺失 ID、token 保留/补齐、幂等、空配置不改写、102 个 App 的大批次、始终保留原生 `meta_data_only` 与 job 字段。它不验证真实 Steam 的 PICS 响应、原生 HTTP 拉取、Hook 安装或 SteamUI 是否显示。
 
-这三个自检只证明纯规则，不证明 Hook 安装、真实 `steamclient64.dll` 的包布局或 Steam 注入窗口里的空 depot 恢复；这些必须实机验证。云存档重定向还必须在 Steam 760 + CloudRedirect 2.7.0 DLL 下核对 `cloud_redirect.log` 的 `All hooks ACTIVE`、`Sync gates` 与 `slot5/GetLastPlayedTimes` 记录，不能仅凭离线自检判定。
+这四个自检只证明纯规则，不证明 Hook 安装、真实 `steamclient64.dll` 的包布局、Steam 注入窗口里的空 depot 恢复或热重载入库；这些必须实机验证。云存档重定向还必须在 Steam 760 + CloudRedirect 2.7.0 DLL 下核对 `cloud_redirect.log` 的 `All hooks ACTIVE`、`Sync gates` 与 `slot5/GetLastPlayedTimes` 记录，不能仅凭离线自检判定。
 
 `tools/diag/` 是只读 Python 排查脚本，不参与构建与发布，需 Python 3，部分脚本需 `capstone` 或 Debug PDB，清单见 [tools/diag/README.md](../../tools/diag/README.md)；最常用的是 `python tools\diag\verify_patterns.py <客户端 DLL> <签名表.toml>`。`extract_tickets` 随 `build.bat` 构建到 `build/tools/<Config>/`，加载本机 `steamclient64.dll` 并连接已登录会话，在运行目录的 `<AppId>\` 下导出所有权票、加密票与摘要；运行前须登录 Steam，产物是账号凭据，只在隔离目录使用。`tools/p2ptest/` 是独立 P2P 探针，不参与 `build.bat`，见 [tools/p2ptest/README.md](../../tools/p2ptest/README.md)。
 
@@ -77,7 +79,7 @@ Write-Output $LASTEXITCODE
 | env-less 识别边界 | `PipeManager`、`Hooks_Misc` | 无环境变量、重试窗口内无 pipe AppId 且未配 `addprocess` 时不进入授权 | [联机会话](subsystems/online.md) |
 | 家庭并发实验未实测 | `Hooks_FamilyBypass`、`Hooks_NetPacket` | 默认关闭；开启需重启；内置签名仅一个客户端版本核对过 | [许可与家庭共享](subsystems/ownership-and-library.md) |
 
-此外，`Hooks_KeyValues`、`GetOrAddAppData`、5527 处理、Tokeer、`AppUpdater` 与 `pinApp` 不在启动路径；示例配置与根 README 的镜像顺序、统计域名说明落后于源码。
+此外，`Hooks_KeyValues`、5527 处理、Tokeer、`AppUpdater` 与 `pinApp` 不在启动路径；示例配置与根 README 的镜像顺序、统计域名说明落后于源码。
 
 ## 验证记录写法
 

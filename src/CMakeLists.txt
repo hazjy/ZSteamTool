@@ -253,6 +253,26 @@ if(MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
+# Offline checks for PICS 8903/8904 wire schema and configured-id request amend.
+# Build: cmake --build build --config Release --target pics_policy_selftest
+# ---------------------------------------------------------------------------
+add_executable(pics_policy_selftest EXCLUDE_FROM_ALL
+    tests/pics_policy_selftest.cpp
+    "${PROTO_GEN_DIR}/steam_messages.pb.cc"
+)
+target_include_directories(pics_policy_selftest PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>
+)
+target_link_libraries(pics_policy_selftest PRIVATE
+    $<$<CONFIG:Debug>:libprotobuf>
+    $<$<CONFIG:Release>:libprotobuf-lite>
+)
+if(MSVC)
+    target_compile_options(pics_policy_selftest PRIVATE /utf-8)
+endif()
+
+# ---------------------------------------------------------------------------
 # Offline checks for CloudRedirect host license filtering and playtime merge.
 # Build: cmake --build build --config Release --target cloud_redirect_policy_selftest
 # ---------------------------------------------------------------------------

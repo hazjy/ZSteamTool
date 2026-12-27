@@ -452,17 +452,19 @@ namespace Hooks_Package {
             return;
         }
 
-        // Mark package 0 as changed and trigger library refresh.
-        if (!MarkLicenseAsChangedAndProcessUpdates()) {
-            LOG_PACKAGE_WARN("NotifyLicenseChanged: failed to mark license as changed");
-            return;
-        }
-        LOG_PACKAGE_INFO("NotifyLicenseChanged: {} added, {} removed", addedIds.size(), removedCount);
-
-        // 新加载的 app 同样要推进库（见 InitFakeLicenseOnce 里的说明）。
+        // 先排 UI 新增再碰原生许可刷新：MarkLicenseAsChanged 可能同步发出
+        // PICS 请求，网络侧要靠这里的待处理集合判断需要完整 appinfo。
+        // UI 通知也不依赖许可索引当场刷新成功：包 0 已变，通知必须保留。
         if (!addedIds.empty()) {
             std::vector<AppId_t> pushedAdditions(addedIds.begin(), addedIds.end());
             Hooks_SteamUI::QueueAdditions(pushedAdditions);
+        }
+
+        // Mark package 0 as changed and trigger library refresh.
+        if (!MarkLicenseAsChangedAndProcessUpdates()) {
+            LOG_PACKAGE_WARN("NotifyLicenseChanged: failed to mark license as changed; UI notifications kept");
+        } else {
+            LOG_PACKAGE_INFO("NotifyLicenseChanged: {} added, {} removed", addedIds.size(), removedCount);
         }
 
         // Queue UI removals for the main-thread RunFrame hook to drain.

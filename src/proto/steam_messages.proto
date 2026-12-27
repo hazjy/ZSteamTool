@@ -117,6 +117,41 @@ message CMsgClientPICSProductInfoRequest {
 }
 
 // ============================================================
+// CMsgClientPICSProductInfoResponse  (eMsg 8904)
+// 与请求的字段顺序不同：响应按 apps(1)/unknown_appids(2) 在前。
+// 这里必须按 Steam 实际线格式定义，不能把请求的字段顺序照搬过来。
+// ============================================================
+message CMsgClientPICSProductInfoResponse {
+	message PackageInfo {
+		optional uint32 packageid = 1;
+		optional uint32 change_number = 2;
+		optional bool missing_token = 3;
+		optional bytes sha = 4;
+		optional bytes buffer = 5;
+		optional uint32 size = 6;
+	}
+
+	message AppInfo {
+		optional uint32 appid = 1;
+		optional uint32 change_number = 2;
+		optional bool missing_token = 3;
+		optional bytes sha = 4;
+		optional bytes buffer = 5;
+		optional bool only_public = 6;
+		optional uint32 size = 7;
+	}
+
+	repeated .CMsgClientPICSProductInfoResponse.AppInfo apps = 1;
+	repeated uint32 unknown_appids = 2;
+	repeated .CMsgClientPICSProductInfoResponse.PackageInfo packages = 3;
+	repeated uint32 unknown_packageids = 4;
+	optional bool meta_data_only = 5;
+	optional bool response_pending = 6;
+	optional uint32 http_min_size = 7;
+	optional string http_host = 8;
+}
+
+// ============================================================
 // CFamilyGroupsClient_NotifyRunningApps_Notification  (eMsg 147 target_job_name)
 // ============================================================
 message CFamilyGroupsClient_NotifyRunningApps_Notification {

@@ -4,15 +4,18 @@
 #include "Hooks_Misc.h"
 #include "Hooks_FamilyBypass.h"
 #include "Hooks_Package.h"
+#include "Hooks_SteamUI.h"
 #include "HookMacros.h"
 #include "dllmain.h"
 #include "Steam/NetPacket.h"
+#include "Utils/SteamMetadata/PicsRequest.h"
 #include "Utils/Tickets/AppTicket.h"
 #include "Utils/Tickets/LegacyCDKey.h"
 #include "Utils/Tickets/EticketClient.h"
 #include "Utils/Support/FnvHash.h"
 #include "Utils/CloudRedirect/CloudRedirectHost.h"
 #include "Utils/CloudRedirect/CloudRedirectPolicy.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -203,57 +206,85 @@ namespace Hooks_NetPacket_AccessToken {
         }
         LOG_PICS_DEBUG("CMsgClientPICSProductInfoRequest original body:\n{}", req.DebugString());
 
-        bool needsPatch = false;
-        for (const auto& app : req.apps()) {
-            if (LuaConfig::HasDepot(app.appid()) && LuaConfig::GetAccessToken(app.appid())) {
-                needsPatch = true;
-                LOG_PICS_DEBUG("CMsgClientPICSProductInfoRequest: found appid {} with access_token, need patching", app.appid());
-                break;
-            }
-        }
-        if (!needsPatch) {
-            LOG_PICS_TRACE("CMsgClientPICSProductInfoRequest: no apps need token injection, skip");
+        const std::vector<AppId_t> configuredIds = LuaConfig::GetAllDepotIds();
+        std::vector<PicsRequest::ConfiguredApp> configured;
+        configured.reserve(configuredIds.size());
+        for (AppId_t appId : configuredIds)
+            configured.emplace_back(appId, LuaConfig::GetAccessToken(appId));
+
+        const int originalApps = req.apps_size();
+        if (!PicsRequest::Amend(req, configured))
+        {
+            LOG_PICS_TRACE("CMsgClientPICSProductInfoRequest: no change needed, skip");
             return false;
         }
 
-        int injected = 0, noToken = 0, notAddAppId = 0;
-        for (auto& app : *req.mutable_apps()) {
-            if (LuaConfig::HasDepot(app.appid())) {
-                uint64_t token = LuaConfig::GetAccessToken(app.appid());
-                if (token) {
-                    LOG_PICS_DEBUG("CMsgClientPICSProductInfoRequest: inject appid={}: {} -> {}", app.appid(),
-                               app.has_access_token() ? std::to_string(app.access_token()) : "absent",
-                               token);
-                    app.set_access_token(token);
-                    ++injected;
-                } else {
-                    LOG_PICS_WARN("CMsgClientPICSProductInfoRequest: skip appid={}: in depot, no token configured", app.appid());
-                    ++noToken;
-                }
-            } else {
-                ++notAddAppId;
-            }
-        }
-        LOG_PICS_DEBUG("CMsgClientPICSProductInfoRequest: injected={} no_token={} not_in_add_appid={} total={}",
-                   injected, noToken, notAddAppId, req.apps_size());
-
-        g_cbSendNewBody = static_cast<uint32>(req.ByteSizeLong());
-        if (g_cbSendNewBody > kMaxBodySize) {
-            LOG_PICS_WARN("CMsgClientPICSProductInfoRequest: encoded size {} exceeds buffer", g_cbSendNewBody);
+        const size_t bodySize = req.ByteSizeLong();
+        if (bodySize > kMaxBodySize)
+        {
+            LOG_PICS_WARN("Amended PICS request exceeds body limit: bytes={}", bodySize);
             return false;
         }
-        if (!req.SerializeToArray(g_SendNewBody, kMaxBodySize)) {
-            LOG_PICS_WARN("CMsgClientPICSProductInfoRequest: Failed to encode modified request");
+        if (!req.SerializeToArray(g_SendNewBody, kMaxBodySize))
+        {
+            LOG_PICS_WARN("Failed to encode amended PICS request");
             return false;
         }
-
-        LOG_PICS_DEBUG("CMsgClientPICSProductInfoRequest: modified body: {}", req.DebugString());
+        g_cbSendNewBody = static_cast<uint32>(bodySize);
+        LOG_PICS_INFO("PICS request amended: apps {} -> {}, configured={}, meta_data_only={}, bytes={}",
+                      originalApps, req.apps_size(), configuredIds.size(),
+                      req.meta_data_only(), bodySize);
+        LOG_PICS_DEBUG("CMsgClientPICSProductInfoRequest amended body:\n{}", req.DebugString());
         return true;
     }
 
+    // 8904 在本钩子里先于 Steam 原生处理执行：这里只记录分类、唤醒等待者。
+    // 真正可用的 appinfo 由本地缓存观测（GetOrAddAppData / 名称查询）确认后才入队。
+    void HandleRecv(const uint8* pBody, uint32 cbBody)
+    {
+        CMsgClientPICSProductInfoResponse response;
+        if (!response.ParseFromArray(pBody, static_cast<int>(cbBody)))
+        {
+            LOG_PICS_WARN("Failed to parse PICS product-info response eMsg=8904 (body={} bytes)", cbBody);
+            return;
+        }
+
+        std::vector<AppId_t> unresolved;
+        for (const auto& app : response.apps())
+        {
+            if (!app.has_appid()) continue;
+            const AppId_t appId = app.appid();
+            if (!LuaConfig::HasDepot(appId, false)) continue;
+            // 已有 appinfo 或已明确为 depot 的不重复入队；其余先保留待处理状态，
+            // 原生解析并写入缓存后由 GetOrAddAppData 观测重新排队。
+            if (!Hooks_Misc::IsAppInfoId(appId) && !Hooks_Misc::IsDepotOnlyId(appId) &&
+                std::find(unresolved.begin(), unresolved.end(), appId) == unresolved.end())
+                unresolved.push_back(appId);
+        }
+        if (!unresolved.empty())
+            Hooks_SteamUI::QueueAdditions(unresolved);
+        const size_t unresolvedApps = unresolved.size();
+
+        size_t newlyUnknown = 0;
+        for (AppId_t appId : response.unknown_appids())
+        {
+            if (!LuaConfig::HasDepot(appId, false)) continue;
+            if (Hooks_Misc::MarkPicsDepotOnly(appId)) ++newlyUnknown;
+            Hooks_SteamUI::CancelRemoval(appId);
+        }
+
+        if (unresolvedApps || newlyUnknown)
+            LOG_PICS_INFO("PICS response 8904: apps={}, unknown_appids={}, meta_data_only={}, response_pending={}, unresolved configured apps={}, newly classified depots={}",
+                          response.apps_size(), response.unknown_appids_size(),
+                          response.meta_data_only(), response.response_pending(),
+                          unresolvedApps, newlyUnknown);
+        else
+            LOG_PICS_DEBUG("PICS response 8904: apps={}, unknown_appids={}, meta_data_only={}, response_pending={}",
+                           response.apps_size(), response.unknown_appids_size(),
+                           response.meta_data_only(), response.response_pending());
+    }
+
 } // namespace Hooks_NetPacket_AccessToken
-
-
 // ════════════════════════════════════════════════════════════════
 //  Hooks_NetPacket_UserStats
 //
@@ -2077,6 +2108,10 @@ namespace {
                 RecvServiceJob(hdr.target_job_name().c_str(), pBody, cbBody, pHdr, cbHdr);
             return;
         }
+
+        case k_EMsgClientPICSProductInfoResponse:     // 8904
+            Hooks_NetPacket_AccessToken::HandleRecv(pBody, cbBody);
+            return;
 
         // migrated to IPC Layer Hooks_IPC_ISteamUser::GetEncryptedAppTicketResponse
         // case k_EMsgClientRequestEncryptedAppTicketResponse:     // 5527

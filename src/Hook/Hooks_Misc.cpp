@@ -1,13 +1,18 @@
 #include "Hooks_Misc.h"
+#include "Hooks_SteamUI.h"
 #include "HookMacros.h"
 #include "Utils/HookSupport/VehCommon.h"
 #include "dllmain.h"
 #include "OSTPlatform/include/Process.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <mutex>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <windows.h>
 
 namespace {
@@ -19,7 +24,14 @@ namespace {
     // 注：GetAppIDForCurrentPipe 已从"捕获"改为"真 hook"（见下方 hkGetAppIDForCurrentPipe），
     // 因为它需要在客户端内部被改值 —— engine 指针改由 hook 自己顺手捕获。
     void* g_steamEngine = nullptr;
-    CAPTURE_THIS_FUNC(GetAppDataFromAppInfo,  int64,        g_pCAppInfoCache, void*, AppId_t, const char*, uint8*, int32);
+    RESOLVE_FUNC(GetAppDataFromAppInfo, int64, void* pCache, AppId_t appId,
+                 const char* key, uint8* out, int32 outSize);
+    std::atomic<void*> g_pCAppInfoCache{nullptr};
+    std::mutex g_appInfoKindMutex;
+    // 只有 8904 unknown_appids 是 depot-only 的确定证据；CAppData 非空 hash 对两者都有。
+    std::unordered_set<AppId_t> g_picsDepotOnlyIds;
+    // 每个已配置 ID 首次读到非空 appinfo 数据时叫醒 SteamUI 重排一次。
+    std::unordered_set<AppId_t> g_appInfoDataSeen;
 
     // 最近一次 SpawnProcess 记下的游戏 appid。启动游戏这件事只发生一次，那一刻拿到的
     // 值一定是对的；之后靠 GetAppIDForCurrentPipe 现查，带壳的 D 加密游戏在验票阶段
@@ -316,23 +328,28 @@ namespace {
     }
 
     // CAppInfoCache::GetOrAddAppData
-    // The injected package keeps Lua-provided ids in PackageInfo::AppIdVec.
-    // Some of those ids can actually be depot ids, but we cannot trust the
-    // Lua config to classify app ids and depot ids for us. In offline mode,
-    // depot ids usually have only placeholder appinfo data. That blocks
-    // CClientAppManager_ProcessPendingLicenseUpdates, because it waits for
-    // every AppIdVec entry to have resolved appinfo unless the entry has been
-    // marked as a known-unknown id by the PICS path. For injected ids that
-    // still have placeholder appinfo, set skip_flag so Steam treats them like
-    // PICS unknown_appids instead of keeping the license update pending.
+    // 不再改 bSkipFlag：对真实但尚未解析的 App 也打标会压掉 Steam 自己的
+    // appinfo 工作。这里只捕获缓存指针，并把已解析的 Lua App 报给 SteamUI。
     HOOK_FUNC(GetOrAddAppData,CAppData*,void* pCache, AppId_t appId,bool bCreate)
     {
+        void* expected = nullptr;
+        if (pCache && g_pCAppInfoCache.compare_exchange_strong(
+                expected, pCache, std::memory_order_release, std::memory_order_relaxed))
+            LOG_MISC_INFO("GetOrAddAppData: captured CAppInfoCache {}", pCache);
+
         CAppData* pData = oGetOrAddAppData(pCache, appId, bCreate);
-        // LOG_MISC_TRACE("GetOrAddAppData: appId={} bCreate={} -> pData={}", appId, bCreate, pData ? pData->DebugString() : "null");
-        // TODO: find a more robust way
-        if (LuaConfig::HasDepot(appId, false) && pData && !bCreate && pData->IsUnresolvedAppInfo()) {
-            LOG_MISC_DEBUG("GetOrAddAppData: Marking appId {} as skip_flag=true to bypass license update blocking", appId);
-            pData->bSkipFlag = true;
+        if (pData && LuaConfig::HasDepot(appId, false) && !pData->HasEmptyAppInfoSha())
+        {
+            bool firstObservation = false;
+            {
+                std::lock_guard<std::mutex> lock(g_appInfoKindMutex);
+                firstObservation = g_appInfoDataSeen.insert(appId).second;
+            }
+            if (firstObservation)
+            {
+                LOG_MISC_INFO("GetOrAddAppData: appinfo data observed for configured id={}", appId);
+                Hooks_SteamUI::QueueAdditions({appId});
+            }
         }
         return pData;
     }
@@ -341,10 +358,15 @@ namespace {
 namespace Hooks_Misc {
     void Install() {
         RESOLVE_C(CUtlBufferEnsureCapacity);
+        RESOLVE_C(GetAppDataFromAppInfo);
+        g_pCAppInfoCache.store(nullptr, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(g_appInfoKindMutex);
+            g_picsDepotOnlyIds.clear();
+            g_appInfoDataSeen.clear();
+        }
 
         g_launchedAppId.store(0, std::memory_order_relaxed);
-
-        ARM_CAPTURE_C(GetAppDataFromAppInfo);
 
         ARM_INT3_C(SpawnProcess, true, &OnSpawnProcessHit, nullptr);
 
@@ -352,19 +374,20 @@ namespace Hooks_Misc {
         INSTALL_HOOK_C(BuildSpawnEnvBlock);
         INSTALL_HOOK_C(OptedInMask);
         INSTALL_HOOK_C(GetAppIDForCurrentPipe);
-        // INSTALL_HOOK_C(GetOrAddAppData);
+        INSTALL_HOOK_C(GetOrAddAppData);
         HOOK_END();
     }
 
     void Uninstall() {
         g_OnlineFixWatcherStop = true;
+        g_pCAppInfoCache.store(nullptr, std::memory_order_release);
         // 热重载后要重新记录，避免沿用上一轮启动的 appid。
         g_launchedAppId.store(0, std::memory_order_relaxed);
         UNHOOK_BEGIN();
         UNINSTALL_HOOK(BuildSpawnEnvBlock);
         UNINSTALL_HOOK(OptedInMask);
         UNINSTALL_HOOK(GetAppIDForCurrentPipe);
-        // UNINSTALL_HOOK(GetOrAddAppData);
+        UNINSTALL_HOOK(GetOrAddAppData);
         UNHOOK_END();
     }
 
@@ -497,13 +520,14 @@ namespace Hooks_Misc {
 
         std::string name;
 
-        if (CAPTURE_READY(GetAppDataFromAppInfo)) {
+        void* pAppInfoCache = g_pCAppInfoCache.load(std::memory_order_acquire);
+        if (pAppInfoCache && oGetAppDataFromAppInfo) {
             char buf[256] = {};
             // "common/name" triggers auto-localization: the function detects
             // prefix "common" (keyType=2) + key "name", then tries
             // "name_localized/<current_lang>" before falling back to "name".
             // Returns strlen+1 on success, -1 on failure.
-            int64 len = oGetAppDataFromAppInfo(g_pCAppInfoCache, appId, "common/name",
+            int64 len = oGetAppDataFromAppInfo(pAppInfoCache, appId, "common/name",
                 reinterpret_cast<uint8*>(buf), sizeof(buf));
             if (len > 1) {
                 // 返回的是 strlen+1；名字可能比 buf 长，夹紧后再 assign，
@@ -521,11 +545,36 @@ namespace Hooks_Misc {
 
     bool IsAppInfoId(AppId_t appId)
     {
-        if (appId == 0 || !CAPTURE_READY(GetAppDataFromAppInfo)) return false;
+        if (appId == 0) return false;
+        {
+            std::lock_guard<std::mutex> lock(g_appInfoKindMutex);
+            if (g_picsDepotOnlyIds.count(appId)) return false;
+        }
+        void* pAppInfoCache = g_pCAppInfoCache.load(std::memory_order_acquire);
+        if (!pAppInfoCache || !oGetAppDataFromAppInfo) return false;
+
+        // 非空 CAppData hash 不能区分 App 与 depot；common/name 才是 App 判据。
+        // 名称存在不代表 appinfo 已刷新到最新：热重载时仅用它决定能否先标一次变更，
+        // GetOrAddAppData 读到新数据后还会再排一次队。
         char name[256] = {};
-        const int64 len = oGetAppDataFromAppInfo(g_pCAppInfoCache, appId, "common/name",
+        const int64 len = oGetAppDataFromAppInfo(pAppInfoCache, appId, "common/name",
             reinterpret_cast<uint8*>(name), static_cast<int32>(sizeof(name)));
         return len > 1;
+    }
+
+    bool IsDepotOnlyId(AppId_t appId)
+    {
+        std::lock_guard<std::mutex> lock(g_appInfoKindMutex);
+        return g_picsDepotOnlyIds.count(appId) != 0;
+    }
+
+    bool MarkPicsDepotOnly(AppId_t appId)
+    {
+        if (!appId) return false;
+        std::lock_guard<std::mutex> lock(g_appInfoKindMutex);
+        if (!g_picsDepotOnlyIds.insert(appId).second) return false;
+        LOG_MISC_DEBUG("Appinfo classification: id={} kind=depot-only (PICS unknown_appids)", appId);
+        return true;
     }
 
 }

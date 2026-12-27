@@ -64,8 +64,16 @@ namespace Hooks_Misc {
     // Get localized game name via GetAppDataFromAppInfo (cached).
     std::string GetGameNameByAppID(AppId_t appId);
 
-    // True when appinfo currently has a common/name record for this id. Misses are not cached:
-    // PICS can populate the cache later in the same session.
+    // True when the local appinfo cache has a common/name for this id and
+    // PICS has not explicitly classified it as depot-only. The cache pointer
+    // is captured from GetOrAddAppData, so this works before Steam has ever
+    // called the name-query helper.
     bool IsAppInfoId(AppId_t appId);
+
+    // Only an explicit PICS unknown_appids result proves that a configured
+    // ID is depot-only. A missing cache entry is still unresolved.
+    bool IsDepotOnlyId(AppId_t appId);
+    // Returns true when this call newly classified the id as depot-only.
+    bool MarkPicsDepotOnly(AppId_t appId);
 
 }

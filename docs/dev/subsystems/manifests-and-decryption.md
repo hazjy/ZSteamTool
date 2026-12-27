@@ -1,7 +1,7 @@
 # 清单、密钥与请求码
 
 > 适用范围：修改或排查解密密钥、访问令牌、清单 GID 覆盖、请求码拦截与投喂约束时。
-> 最近核对：2026-12-24，`Hooks_Decryption`、`Hooks_Manifest`、`Hooks_Misc::IsAppInfoId`、`Hooks_NetPacket::GetLoginState`、`ManifestDepotRetry.h`、`LuaConfig`、`ManifestClient` 与 `Hooks_NetPacket_AccessToken`/`UserStats`。
+> 最近核对：2026-12-26，`Hooks_Decryption`、`Hooks_Manifest`、`Hooks_Misc::IsAppInfoId`、`Hooks_NetPacket::GetLoginState`、`ManifestDepotRetry.h`、`PicsRequest.h`、`LuaConfig`、`ManifestClient` 与 `Hooks_NetPacket_AccessToken`/`UserStats`。
 
 ## 解密密钥
 
@@ -13,7 +13,9 @@ Lua 通过 `addappid(depotId [, flag] [, key64])` 登记 AppId 或 depot：第 1
 
 ## 访问令牌与统计
 
-`addtoken(appId, decimalUint64)` 写入 `AccessTokenSet`。出站 PICS 产品信息请求（eMsg 8903）经 `Hooks_NetPacket_AccessToken::HandleSend` 处理：仅当请求中存在受 Lua 管辖且配有令牌的 App 时，为所有受管辖 App 中令牌非零的项覆盖 `access_token` 字段；没有令牌的只告警，重新序列化超限则放弃改写、原样发送。
+`addtoken(appId, decimalUint64)` 写入 `AccessTokenSet`。出站 PICS 产品信息请求（eMsg 8903）经 `Hooks_NetPacket_AccessToken::HandleSend` 与 `PicsRequest::Amend` 处理：以 `LuaConfig::GetAllDepotIds()` 的全量配置为集合，把请求中缺失的 ID 补进同一原生帧，已有项缺 token 时填上 `GetAccessToken` 的非零值（已有 token 不覆盖）；保留原 job、sequence、packages、single_response 与 `meta_data_only`。不把元数据请求翻成完整数据请求：2026-12-26 实机把约 101 个原始 App 的请求改为完整请求后，原生 `UpdatesJob` 超时并约 20 秒后才重试；保留 `meta_data_only=true` 时原生自行 HTTP 拉取 appinfo。只有实际改动了请求才重新序列化，超限则放弃改写、原样发送。
+
+入站 8904 `CMsgClientPICSProductInfoResponse` 由 `Hooks_NetPacket_AccessToken::HandleRecv` 解析：`apps`(1)、`unknown_appids`(2)、`packages`(3)、`unknown_packageids`(4)、`meta_data_only`(5)、`response_pending`(6)、`http_min_size`(7)、`http_host`(8) 是实际线格式，不能照搬请求的字段顺序。配置 ID 出现在 `apps` 且 `Hooks_Misc::IsAppInfoId` 与 `IsDepotOnlyId` 都未确认时重新排队等待；出现在 `unknown_appids` 时由 `Hooks_Misc::MarkPicsDepotOnly` 标为 depot-only 并取消该 ID 的等待与移除。响应到达时 Steam 尚未处理该包，不在回调里把 appinfo 当作已加载。实际判定由 `IsAppInfoId` 查询本地 `common/name`，`GetOrAddAppData` 首次读到非空 hash 时只负责再次 `QueueAdditions`；非空 hash 本身不能区分 App 与 depot。
 
 统计相关出站请求由 `Hooks_NetPacket_UserStats` 改写：`Player.GetUserStats#1` 只处理不带 `sha_schema` 且 App 受 Lua 管辖的请求，记录 `jobid_source` 到 AppId 的映射并把 `steamid` 换成目标 SteamID；`CMsgClientGetUserStats` 强制 `schema_local_version=-1` 并替换 `steam_id_for_user`。入站对应响应按 App 归属改写结果：147 响应置成功并按匹配的 job 清空 `stats`；819 响应清空 `stats` 与 `achievement_blocks`、置成功，并在 CloudRedirect 活动时回填其成就数据。目标 SteamID 优先取 Lua `setStat`，其次在 `[stats] enable_api=true` 时向源码内置 HTTPS 接口查询并缓存，最后回退代码内默认值；源码中的统计域名与示例配置、根 README 的注释不同，以 `StatsClient.cpp` 为准。
 
@@ -52,6 +54,7 @@ Lua 函数可返回整数或纯数字字符串；返回 `nil`、非数字字符�
 
 - 密钥只做长度检查，不验证十六进制，错误不会在内核侧报错。
 - 请求码等待最多占用接收回调 30 秒；`g_CodeFutures` 无淘汰与上限；Lua 取码函数在异步任务线程中同步执行，不当脚本会拉长等待。
-- 请求码与 PICS 改写都使用默认的 `HasDepot(appId)` 判定，App 被 `MarkOwned` 后改写退出、回到 Steam 原生路径。
+- 请求码改写仍使用默认的 `HasDepot(appId)` 判定，App 被 `MarkOwned` 后退出；PICS 8903 的补全/token 注入覆盖 `GetAllDepotIds()` 的全量配置，不再因 `MarkOwned` 排除。
+- PICS 8903/8904 的纯逻辑由 `pics_policy_selftest` 以独立线格式夹具验证；2026-12-27 Debug 实机中补全后的请求被 Steam 接受，原生经 HTTP 拉取 appinfo 后入库，未再超时。其他客户端版本的 PICS 行为仍需按版本确认。
 - 第三方请求码服务的可用性与返回格式无法由源码保证；Lua 文件在内核进程执行任意代码，只能加载可信脚本。
 - 零 depot 重试只在客户端已上报成功登录或登录态未知时触发；`LoggedOut` 只记日志不排期。三次放弃后用墓碑压住重复告警，要重新尝试需 Lua 重载或该 App 先成功构建一次；实际恢复效果依赖 appinfo/PICS 及时落地，未实机验证。

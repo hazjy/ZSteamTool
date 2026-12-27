@@ -1,7 +1,7 @@
 # 架构总览
 
 > 适用范围：理解内核结构、启动顺序、Hook 框架、配置与元数据加载、线程和状态边界。
-> 最近核对：2026-12-24，ZSteamTool v1.2.4 工作区源码与配置示例。
+> 最近核对：2026-12-26，ZSteamTool v1.2.4 工作区源码与配置示例。
 
 ## 进程与模块边界
 
@@ -30,9 +30,9 @@
 | SteamUI | `src/Hook/Hooks_SteamUI.cpp` | 库条目加入与移除的界面侧改写 |
 | 解密与清单 | `src/Hook/Hooks_Decryption.cpp`、`Hooks_Manifest.cpp`、`Steam/NetPacket.h` | 供给密钥、覆盖清单 GID、拦截空 depot 结果并退避重试；运行时探测网络包布局 |
 | 管道与实验 | `src/Pipe/`、`Hooks_FamilyBypass.cpp` | 握手识别、Denuvo 状态机、可选注入、默认关闭的家庭并发策略 |
-| 基础设施 | `src/Utils/`、`src/OSTPlatform/`、`src/Steam/` | 配置与元数据、票据、平台封装、结构与消息定义 |
+| 基础设施 | `src/Utils/`、`src/OSTPlatform/`、`src/Steam/` | 配置与元数据、票据、平台封装、结构与消息定义；`Hooks_Misc` 经 `GetOrAddAppData` 捕获 appinfo 缓存，`PicsRequest` 与 `Hooks_NetPacket_AccessToken` 负责 8903 补全配置 ID/token（保留原生 meta_data_only）及 8904 分类 |
 
-以下代码仍在编译产物中但不属于启动路径：`Hooks_KeyValues` 与 `GetOrAddAppData` 安装被注释；入站 5527 处理分支被注释，加密票由 IPC 负责；Tokeer、`AppUpdater`、`Mirror` 保留源码但启动不调用；`LuaConfig::pinApp` 未注册给 Lua。
+以下代码仍在编译产物中但不属于启动路径：`Hooks_KeyValues` 安装被注释；入站 5527 处理分支被注释，加密票由 IPC 负责；Tokeer、`AppUpdater`、`Mirror` 保留源码但启动不调用；`LuaConfig::pinApp` 未注册给 Lua。
 
 ## Hook 框架
 
