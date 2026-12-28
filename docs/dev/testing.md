@@ -1,7 +1,7 @@
 # 构建、部署与验证
 
 > 适用范围：搭建环境、生成 Debug/Release 部署件、判读日志、运行自检与手工验证。
-> 最近核对：2026-12-26，`build.bat`、`src/CMakeLists.txt`、`src/Utils/Logging/`、`src/tests/`、`src/Utils/SteamMetadata/PicsRequest.h`、`tools/`、`.github/workflows/`。
+> 最近核对：2026-12-28，`build.bat`、`src/CMakeLists.txt`、`src/Utils/Logging/`、`src/tests/`、`src/Utils/SteamMetadata/PicsRequest.h`、`tools/`、`.github/workflows/`。
 
 ## 构建
 
@@ -9,7 +9,7 @@
 
 依赖由 `FetchContent` 获取 Lua 5.5、Detours、spdlog、protobuf 3.15.3 与 tomlplusplus 3.4.0；`FetchCache.cmake` 优先使用 `.deps/<name>-src` 下的预填源码，完整时无需联网。目标显式 `/utf-8`、运行库静态链接；`build/tools/` 下构建 `protoc` 与 `ipc_codegen` 生成网络消息与 IPC 头，不进入发行目录。Debug 链接完整 protobuf 与 spdlog，有日志；Release 链接 `libprotobuf-lite`，日志宏为空操作。CMake 缓存变量 `OST_ETICKET_URL` 可写入在线铸造地址，空串关闭，Lua `seteticketurl()` 运行期优先。
 
-版本号手工同步两处：根 `VERSION` 供发布校验，`src/CMakeLists.txt` 的 `project(OpenSteamTool VERSION x.y.z)` 是编译期来源，配置时生成 `OpenSteamToolBuildInfo.h` 与 `version.rc`。`.github/workflows/main.yml` 在 Release 发布时校验 tag、两处版本号与 DLL 的 `FileVersion` 一致，并把两个配置各两个 DLL 及示例生成的 `opensteamtool.toml` 打 zip 上传。
+版本号手工同步两处：根 `VERSION` 供发布校验，`src/CMakeLists.txt` 的 `project(OpenSteamTool VERSION x.y.z)` 是编译期来源，配置时生成 `OpenSteamToolBuildInfo.h` 与 `version.rc`。`.github/workflows/main.yml` 只能手动触发（`workflow_dispatch`），输入已发布的 Release 标签后校验两处版本号、对应 Release 已发布且正文非空，再构建，并把两个配置各两个 DLL 及示例生成的 `opensteamtool.toml` 打 zip 上传到该 Release。发布 Release 或推送分支本身不会触发构建。
 
 ## 部署
 

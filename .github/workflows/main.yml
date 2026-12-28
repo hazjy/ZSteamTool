@@ -1,19 +1,24 @@
-# Release workflow.
-# Publish a GitHub Release with the desired notes first; the release event builds
-# and attaches the zip to that same release. The tag must match VERSION and the
-# project version in src/CMakeLists.txt.
+# Release workflow (manual).
+# Publish a GitHub Release with the desired notes first, then run this workflow
+# manually with the release tag. It rebuilds and attaches the zip to that same
+# release. The tag must match VERSION and the project version in
+# src/CMakeLists.txt.
 name: Build
-run-name: Build ${{ github.event.release.tag_name }}
+run-name: Build ${{ inputs.version }}
 
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag to build and upload (for example v1.2.5)'
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 env:
-  RELEASE_VERSION: ${{ github.event.release.tag_name }}
+  RELEASE_VERSION: ${{ inputs.version }}
 
 jobs:
   build:
@@ -21,12 +26,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ inputs.version }}
 
       - name: Validate release
         shell: pwsh
         env:
-          RELEASE_BODY: ${{ github.event.release.body }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = $env:RELEASE_VERSION.Trim()
@@ -49,7 +54,14 @@ jobs:
             throw "CMake project version is $cmakeVersion, expected $numeric"
           }
 
-          if ([string]::IsNullOrWhiteSpace($env:RELEASE_BODY)) {
+          $release = gh release view $version --repo $env:GITHUB_REPOSITORY --json body,isDraft | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) {
+            throw "release not found: $version"
+          }
+          if ($release.isDraft) {
+            throw "release is still a draft: $version"
+          }
+          if ([string]::IsNullOrWhiteSpace($release.body)) {
             throw "release body is empty: $version"
           }
 
