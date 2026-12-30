@@ -3,6 +3,7 @@
 #include "Hooks_Misc.h"
 #include "HookManager.h"
 #include "HookMacros.h"
+#include "SteamUiPolicy.h"
 #include "dllmain.h"
 #include "steam_messages.pb.h"
 #include "Utils/HookSupport/VehCommon.h"
@@ -40,8 +41,15 @@ namespace
                 k_EAppOwnershipFlags_OwnsLicense |
                 k_EAppOwnershipFlags_LicensePermanent);
         }
-        const uint32_t t = LuaConfig::GetPurchaseTime(appId);
-        if (t) pApp->PurchasedTime = t;
+        // 真拥有的条目保留 Steam 给出的真实购买时间；假 DLC 从未购买，
+        // 不能把 Lua 文件修改时间写成购买时间，否则 AppDetails 会误报新 DLC。
+        if (!LuaConfig::IsOwned(appId))
+        {
+            const uint32_t t = SteamUiPolicy::FakePurchasedTime(
+                LuaConfig::GetPurchaseTime(appId), pApp->eProtoAppType,
+                appId, pApp->ParentAppID);
+            if (t) pApp->PurchasedTime = t;
+        }
     }
 
     HOOK_FUNC(FillInAppOverview, void *, void *pThis, void *pAppOverview, CSteamApp *pApp)

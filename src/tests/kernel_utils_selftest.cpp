@@ -1,6 +1,7 @@
 // Offline checks for the pure layout-probe and zero-depot retry rules. No Steam needed.
 // Build: cmake --build build --config Release --target kernel_utils_selftest
 #include "Steam/NetPacket.h"
+#include "Hook/SteamUiPolicy.h"
 #include "Utils/ManifestDepotRetry.h"
 
 #include <array>
@@ -137,11 +138,24 @@ namespace {
         CHECK(BeginAttempt(late, 2500) == 1);
         CHECK(late.nextDueMs == 2500 + 10000);
     }
+
+    void TestFakeDlcPurchaseTime() {
+        using namespace SteamUiPolicy;
+        constexpr uint32_t recent = 1798293387u; // 2026-12-26
+        CHECK(FakePurchasedTime(recent, 0, 4150720, 0) == recent);
+        CHECK(FakePurchasedTime(recent, 0, 4150721, 4150720) == kFakeDlcPurchaseTime);
+        CHECK(FakePurchasedTime(recent, 32, 4150721, 0) == kFakeDlcPurchaseTime);
+        CHECK(FakePurchasedTime(recent, 0, 4150721, 0xFFFFFFFFu) == recent);
+        CHECK(FakePurchasedTime(recent, 0, 4150721, 4150721) == recent);
+        CHECK(FakePurchasedTime(0, 0, 4150721, 4150720) == kFakeDlcPurchaseTime);
+        CHECK(kFakeDlcPurchaseTime < recent - 14u * 24u * 60u * 60u);
+    }
 }
 
 int main() {
     TestLayouts();
     TestRetry();
+    TestFakeDlcPurchaseTime();
     std::puts("kernel_utils_selftest: PASS");
     return 0;
 }
