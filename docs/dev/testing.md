@@ -79,7 +79,7 @@ Write-Output $LASTEXITCODE
 | env-less 识别边界 | `PipeManager`、`Hooks_Misc` | 无环境变量、重试窗口内无 pipe AppId 且未配 `addprocess` 时不进入授权 | [联机会话](subsystems/online.md) |
 | 家庭并发实验未实测 | `Hooks_FamilyBypass`、`Hooks_NetPacket` | 默认关闭；开启需重启；内置签名仅一个客户端版本核对过 | [许可与家庭共享](subsystems/ownership-and-library.md) |
 
-此外，`Hooks_KeyValues`、5527 处理、Tokeer、`AppUpdater` 与 `pinApp` 不在启动路径；示例配置与根 README 的镜像顺序、统计域名说明落后于源码。
+此外，`Hooks_KeyValues`、5527 处理、Tokeer、`AppUpdater` 与 `pinApp` 不在启动路径。
 
 ## 验证记录写法
 

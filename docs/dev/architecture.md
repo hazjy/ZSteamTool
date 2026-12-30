@@ -52,7 +52,7 @@ Lua 目录默认 `<Steam>\config\lua\`，`[lua] paths` 非空时只扫描列出�
 
 `pattern` 与 `ipc` 两个通道的表按客户端 DLL 的 SHA-256 存放在 `<Steam>\opensteamtool\<channel>\<component>\<sha256>.toml`。签名表条目包含 `name`、`rva`、`sig`；IPC 表按接口组织方法，至少需有 `IClientUser::GetSteamID` 与 `IClientUtils::GetAppID`。
 
-`RemoteToml::Fetch` 优先读缓存，只有缓存缺失或为空、`force_refresh`、坏表重取时才联网。内置镜像链见 `RemoteToml.cpp` 的 `kDefaultTemplates`，按序尝试并在首个 200 停止，传输失败对同一地址重试一次。`[remote] url_template` 非空时整体替换内置链，每项必须包含 `{channel}`、`{component}`、`{sha256}`。示例配置与根 README 的镜像顺序和统计域名说明落后于源码。
+`RemoteToml::Fetch` 优先读缓存，只有缓存缺失或为空、`force_refresh`、坏表重取时才联网。内置镜像链见 `RemoteToml.cpp` 的 `kDefaultTemplates`，按序尝试并在首个 200 停止，传输失败对同一地址重试一次。`[remote] url_template` 非空时整体替换内置链，每项必须包含 `{channel}`、`{component}`、`{sha256}`。
 
 自愈规则：缓存表解析为空、缺少必需接口或没有方法时删缓存并强制重取一次；缓存命中但缺少某个 Hook 函数时，后台重取该模块签名表写回缓存，每模块每会话一次，不阻塞启动也不热载。模块表加载失败或函数缺失会弹窗，附带版本、Build ID 与 DLL 哈希。
 

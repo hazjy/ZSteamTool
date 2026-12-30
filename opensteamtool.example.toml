@@ -90,15 +90,15 @@ enabled = false
 
 [cloud]
 # Optional Steam Cloud save redirection for unlocked ("lua") games, powered by
-# CloudRedirect (https://github.com/Selectively11/CloudRedirect).
+# CloudRedirect (maintained at https://github.com/hazjy/CloudRedirect).
 # When enabled, OpenSteamTool loads cloud_redirect.dll inside Steam and routes
 # unlicensed Lua apps (addappid, without a valid owned/shared license) to
 # CloudRedirect's cloud-save engine. Truly owned / family-shared games keep
 # Steam's official Cloud.
 #
-# Provider settings live in %APPDATA%\CloudRedirect\config.json. OSTGUI's cloud
-# page deploys a bundled DLL and manages the Steam 760 provider; standalone
-# kernel deployments provide their own DLL (OSTGUI's [cloud] library is honored).
+# Provider settings live in %APPDATA%\CloudRedirect\config.json. Neither the
+# kernel nor OSTGUI bundles or deploys cloud_redirect.dll; provide your own DLL
+# and set [cloud] library when it is not at the default path.
 enabled = false
 # Path to cloud_redirect.dll. Absolute, or relative to the Steam root directory.
 # Defaults to "<Steam>/cloud_redirect.dll" when unset.
