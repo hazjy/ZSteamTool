@@ -89,8 +89,9 @@ enabled = false
 # library_x86 = "OpenSteamTool.GameHook.x86.dll"
 
 [cloud]
-# Optional Steam Cloud save redirection for unlocked ("lua") games, powered by
-# CloudRedirect (maintained at https://github.com/hazjy/CloudRedirect).
+# Optional external component CloudRedirect: cloud save redirection for
+# unlocked ("lua") games. Candidate repositories:
+# https://github.com/hazjy/CloudRedirect and https://github.com/huanyuejue/CloudRedirect.
 # When enabled, OpenSteamTool loads cloud_redirect.dll inside Steam and routes
 # unlicensed Lua apps (addappid, without a valid owned/shared license) to
 # CloudRedirect's cloud-save engine. Truly owned / family-shared games keep

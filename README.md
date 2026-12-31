@@ -72,21 +72,12 @@ ZSteamTool 是注入 Steam 客户端的内核，共两个 DLL。用来解锁并�
 | `[family] experimental_concurrent` | 家庭共享并发实验，默认 `false`。手动设为 `true` 并重启 Steam 才启用；包含停玩通知确认（9406 后延迟发送空 5410），只影响纯家庭共享（不走 Lua 假入库），服务端是否放行未验证 |
 | `[remote]` | 自定义元数据镜像。默认镜像链首选 huanyuejue/steam-monitor，其次其 gh-proxy 入口、git.lua.tools、mmxlyo、OpenSteam001、madoiscool 及 jsDelivr；顺序以源码为准。表按 DLL 哈希缓存，命中时不联网 |
 
-## 可选外部组件：CloudRedirect（云存档重定向）
+## 可选外部组件：CloudRedirect
 
-`[cloud]` 是可选功能，默认关闭。OSTGUI 已移除云存档管理界面与运行库部署，本仓库和 OSTGUI 均不附带 `cloud_redirect.dll`；部署内核时需自备匹配的 DLL，并在 [`opensteamtool.example.toml`](opensteamtool.example.toml) 的 `[cloud]` 段配置。本仓库只含宿主 shim（`src/Utils/CloudRedirect/CloudRedirectHost.*`），不含引擎源码或二进制。启用后只把无有效许可的 Lua AppID 交给 CloudRedirect，真拥有与家庭共享游戏维持 Steam 官方云；许可状态变化会异步刷新注册集合。
+CloudRedirect 是云存档重定向的可选外部组件，候选仓库：
 
-原作者仓库 `Selectively11/CloudRedirect` 已于 2026-10-16 删除，作者不可达。出处：
-
-| 用途 | 位置 |
-|---|---|
-| 维护仓库（改动在此） | <https://github.com/hazjy/CloudRedirect> |
-| 参照（上游最终版 v2.6.5） | <https://github.com/huanyuejue/CloudRedirect> |
-| 永久归档 | Software Heritage（最近一次完整抓取 2026-08-20）：<https://archive.softwareheritage.org/browse/origin/?origin_url=https%3A%2F%2Fgithub.com%2FSelectively11%2FCloudRedirect> |
-
-它的实现按特征码 hook `steamclient64.dll`，Steam 客户端大更新后可能失效，原作者不会再有修复，需要用上面的源码自行构建（MIT，`cmake -B build -G "Visual Studio 17 2022" -A x64` → `build/Release/cloud_redirect.dll`）。
-
-本内核仓库不附带任何 `cloud_redirect.dll` 副本，OSTGUI 也不内嵌或部署该 DLL。自备 DLL 需留意来源：第三方改版可能改过行为，例如把重定向做到别的通道，与参照源码构建出来的不等价。
+- <https://github.com/hazjy/CloudRedirect>（fork）
+- <https://github.com/huanyuejue/CloudRedirect>
 
 ## 构建
 
