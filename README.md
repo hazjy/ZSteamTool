@@ -19,91 +19,258 @@
   </p>
 </div>
 
-## 说明
+## 功能特性
 
-ZSteamTool 是注入 Steam 客户端的内核，共两个 DLL。用来解锁并下载你并不实际拥有的游戏与 DLC、处理联机会话身份，并让 D 加密游戏按你自己的账号保存进度。
+### 项目基础
+- 基于 OpenSteamTool（代码起点）继续维护，并合并 BetterSteamTools 等同源上游的改动，按 GPL-3.0 分发
+- 配套图形界面 [OSTGUI](https://github.com/hazjy/OSTGUI) 负责清单源管理、入库、联机启动与 D 加密模式开关，内核是它的运行后端
 
-| 组件 | 作用 |
-|---|---|
-| `OpenSteamTool.dll` | 主逻辑：Hook、配置、Lua 解析、票据与身份处理 |
-| `xinput1_4.dll` | 加载器，Steam 启动时自动加载主 DLL，无需手动注入 |
+### 核心解锁
+- 解锁未拥有的游戏及其 DLC，并通过 Lua 配置自动加载仓库解密密钥
+- 使用 `addtoken` 添加访问令牌，解锁需要令牌的保护游戏或 DLC
+- 使用 `setManifestid` 固定 manifest GID，阻止特定游戏或 depot 被更新
+- 使用 `setLegacyCdKey` 提供旧式 CD Key
+- 清单由用户或 OSTGUI 投喂到 `<Steam>\depotcache\`；内核不下载清单，只提供许可、解密密钥、GID 覆盖与清单请求码
+- 清单请求码由 Lua 的 `fetch_manifest_code` / `fetch_manifest_code_ex` 获取，未定义时使用 `[manifest] url` 指定的上游接口
 
-配套图形界面 [OSTGUI](https://github.com/hazjy/OSTGUI) 负责清单源管理、入库、联机启动与 D 加密模式开关。内核是它的运行后端。
+### 热重载
+- 在 Lua 监视目录中添加、修改、删除 Lua 文件会自动触发重载，无需重启 Steam
+- 内核配置 `opensteamtool.toml` 同样会在改动后热重载
 
-开发、构建、部署与子系统说明见 [`docs/dev/README.md`](docs/dev/README.md)。
+### 库与界面
+- 假入库的 App 会自动加入 Steam 库，删除 Lua 配置后自动移出
+- 修复热重载新增未安装游戏时整批缺席的问题，并保留原生 appinfo 刷新流程
+- 修复假授权 DLC 因购买时间被误判而反复显示“新 DLC 已添加至您的账户”
 
-## 第三方组件
+### 注入
+- 通过 `[inject]` 配置可选游戏进程库注入
+- 配置 `enabled`、`library_x64` 和 `library_x86`；注入库必须与目标进程架构匹配，路径可以是绝对路径或相对于 Steam 根目录
 
-代码来源与第三方组件的归属、各组件许可见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。
+### 家庭共享
+- Lua 假入库游戏可绕过家庭共享限制运行，且不按真实 AppID 占用出借方名额
+- 可选实验项 `[family] experimental_concurrent` 支持纯家庭共享游戏并发游玩
+- 并发实验默认关闭，包含许可叠加、共享锁与停玩通知处理；需设为 `true` 并重启 Steam 才启用，服务端是否接受未验证
 
-## 相对上游的差异
+### 兼容 Denuvo 和 SteamStub 保护的游戏
+- SteamStub 保护的游戏不需要显式 `AppTicket`，内核可复用本地 ConfigStore 令牌伪造请求的 AppID
+- 使用 Lua 的 `setAppTicket(appid, "hex")` 和 `setETicket(appid, "hex")` 将票写入平台凭据存储
+- 响应的所有权票会被捕获并缓存，后续请求可使用该票源
+- 新增 `[denuvo] mode`：
+  - `normal`（默认）：只在授权握手期间使用票据账号，其余时间按当前登录账号运行，存档与云存档归自己账号
+  - `compat`：整场使用票据账号，供严格校验 SteamID 的游戏使用；该游戏的用户数据与云存档会归到出票账号
+- `forcedenuvo(appid)` 可跳过保护扫描并强制按 Denuvo 游戏处理
 
-| 领域 | 差异 |
-|---|---|
-| 下载 / 请求码 | 以清单投喂 `depotcache` 为正路（`<depot>_<gid>.manifest` 放入 `steam\depotcache\`，客户端只读根目录）；858 `OwnershipTicket` 有 Forge 兜底；manifest 请求码等待窗口 12s → 30s |
-| D 加密身份 | 新增 `[denuvo] mode`（默认 `normal`，另有 `compat`），决定游戏在授权窗口之外看到哪个 SteamID，关系到存档与云存档绑到哪个账号 |
-| 联机会话身份 | `-onlinefix` 默认 Spacewar(480)；`-onlinefix=<appid>` 可自定义会话身份 |
-| 联机一致性 | 保留三件套：LobbyInvite 回调改写、覆盖层保持 480、Persona 好友数据改写 |
-| 分发层 | 剔除 Tokeer（`bst://` 兑换码桥）与内核自更新，改为手动部署两个 DLL；不启用 eticket 在线铸造 |
+#### 使用 `extract_tickets` 提取令牌
 
-## 安装
+在 Steam 运行并登录到**拥有**目标游戏的账户的机器上运行：
 
-1. 备份 Steam 根目录下现有的 `OpenSteamTool.dll`、`xinput1_4.dll`。
-2. 从发布包的 `Release\`（日常）或 `Debug\`（排障，日志更全）取两个 DLL，复制到 Steam 根目录覆盖。
-3. 若 Steam 根目录残留旧版的 `dwmapi.dll` 代理，删除该文件。
-4. 把 `opensteamtool.toml` 放到 Steam 根目录。升级用户不必替换：缺少 `[denuvo]` 段时默认就是 `normal`，覆盖反而会丢掉已改过的配置。
-5. Lua 配置放到 `<Steam>\config\lua\`。要换目录就改 OSTGUI 的「Lua 路径」，或直接写 `opensteamtool.toml` 的 `[lua] paths`。内核只扫描一处，`config\st-plug-in` 永不读取。
-6. 重启 Steam。
+```powershell
+build\tools\Release\extract_tickets.exe 1361510
+```
 
-## 配置
+工具会加载本机 `steamclient64.dll`，在当前目录的 `<AppId>\` 下生成：
 
-`<Steam>\opensteamtool.toml`，改动后热重载，无需重启 Steam（`ConfigFileWatcher` 监听整文件变更）。完整模板与注释见 [`opensteamtool.example.toml`](opensteamtool.example.toml)。
+- `appticket.bin`：原始所有权票
+- `eticket.bin`：原始加密票
+- `tickets.txt`：十六进制摘要
 
-| 小节 | 作用 |
-|---|---|
-| `[denuvo] mode` | `normal`（默认）只在 D 加密授权握手期间使用票据身份，其余时间按当前登录的账号运行，存档与云存档因此绑在自己账号上；`compat` 整场使用票据账号，供严格标题使用，代价是该游戏的用户数据绑到出票账号 |
-| `[manifest]` | 请求码源与超时。`config/lua/manifest.lua` 里定义了 `fetch_manifest_code(_ex)` 时 Lua 优先 |
-| `[log] level` | 日志级别。Debug 版写 `<Steam>\opensteamtool\*.log` |
-| `[lua] paths` | Lua 配置目录。非空时只扫描这里（GUI 改「Lua 路径」会自动写入本行并热重载），留空则用默认 `<Steam>\config\lua` |
-| `[inject]` | 可选的游戏进程注入，默认关 |
-| `[cloud]` | 可选云存档重定向，默认关；需自备 `cloud_redirect.dll`，不随本仓库或 OSTGUI 分发 |
-| `[presence]` | 未拥有游戏对好友的显示方式。`display = "spacewar"`（默认）播报真实游戏名，`"none"` 跳过全部广播改写，仅用于排查 |
-| `[onlinefix]` | `env_session = true`（默认）按宿主会话的身份工作，可与 Steam 官方大厅互通；`false` 只保留 `-onlinefix` 命令行路线 |
-| `[family] experimental_concurrent` | 家庭共享并发实验，默认 `false`。手动设为 `true` 并重启 Steam 才启用；包含停玩通知确认（9406 后延迟发送空 5410），只影响纯家庭共享（不走 Lua 假入库），服务端是否放行未验证 |
-| `[remote]` | 自定义元数据镜像。默认镜像链首选 huanyuejue/steam-monitor，其次其 gh-proxy 入口、git.lua.tools、mmxlyo、OpenSteam001、madoiscool 及 jsDelivr；顺序以源码为准。表按 DLL 哈希缓存，命中时不联网 |
+将摘要粘贴到 Lua：
 
-## 可选外部组件：CloudRedirect
+```lua
+setAppTicket(1361510, "14000000...")
+setETicket(1361510, "...")
+```
 
-CloudRedirect 是云存档重定向的可选外部组件，候选仓库：
+无法获取的票写为 `appticket:null` / `eticket:null`。从非拥有账户提取的票无效。
 
-- <https://github.com/hazjy/CloudRedirect>（fork）
-- <https://github.com/huanyuejue/CloudRedirect>
+### 统计和成就
+- 为未拥有的游戏提供统计与成就数据
+- 使用 `setStat(appid, "steamid")` 指定使用哪个 SteamID 的数据
+- 未配置 `setStat` 且 `[stats] enable_api = true`（默认）时，查询 `https://stats.luastools.xyz/{appid}`
+- 优先级：`setStat` > stats API > 默认 SteamID `76561198028121353`
+- 未受 Lua 管辖的 App 与 Steam 真拥有的游戏不被改写
+
+### 联机会话
+- 在 Steam 启动参数中添加 `-onlinefix` 启用基于 Spacewar(480) 的在线游戏
+- `-onlinefix=<appid>` 可自定义会话身份，`-realappid` 可抑制 P2P 启动后的 `GetAppID` 切回真实 AppID
+- 支持环境变量会话，默认启用 `[onlinefix] env_session = true`：由 OnlineHost 等外部启动器设置 `SteamAppId`、`SteamGameId`、`SteamOverlayGameId` 后拉起游戏，不经过 Steam 启动
+- 环境变量会话会让客户端内部对当前进程的 AppID 判断与会话身份一致，可使用 Steam 官方大厅匹配
+- 保留 `-onlinefix` 的三项一致性处理：LobbyInvite 回调改写、覆盖层保持 480、Persona 好友条目改写
+- `[presence] display` 控制未拥有游戏对好友的显示方式：
+  - `spacewar`（默认）：播报真实游戏名
+  - `none`：跳过全部广播改写，仅用于排查
+
+### 元数据与客户端兼容
+- 不再内置固定字节签名，签名表与 IPC 元数据按 `steamclient64.dll`、`steamui.dll` 的 SHA-256 获取
+- 表缓存到 `<Steam>\opensteamtool\{pattern,ipc}\<组件>\<sha256>.toml`，命中缓存时不联网
+- 缓存缺失、坏表或配置 `force_refresh = true` 时从镜像链获取
+- 默认镜像链：huanyuejue/steam-monitor 及其 gh-proxy 入口、git.lua.tools、mmxlyo、OpenSteam001、madoiscool 与 jsDelivr；顺序以源码为准
+- 需要使用自有镜像时，通过 `[remote] url_template` 替换内置链
+- 某个 Hook 函数在缓存表中缺失时，仅对对应模块后台重取一次，不阻塞 Steam 启动；新表在下次启动生效
+
+### 可选外部组件
+- **CloudRedirect**：云存档重定向的可选外部组件，候选仓库：
+  - <https://github.com/hazjy/CloudRedirect>（fork）
+  - <https://github.com/huanyuejue/CloudRedirect>
+- 内核与 OSTGUI 均不附带 `cloud_redirect.dll`，启用 `[cloud]` 时需自备 DLL 并在配置中指定路径
+
+### 分发与裁剪
+- 剔除 Tokeer（`bst://` 兑换码桥）与内核自更新，改为手动部署两个 DLL
+- 不启用 eticket 在线铸造；仅配置了 `setEticketUrl` 或编译期 `OST_ETICKET_URL` 时才请求外部铸造服务
+- 两个 DLL：
+  - `OpenSteamTool.dll`：主逻辑，Hook、配置、Lua、票据与身份处理
+  - `xinput1_4.dll`：加载器，Steam 启动时自动加载主 DLL
+
+## 使用方法
+
+1. 备份 Steam 根目录现有的 `OpenSteamTool.dll`、`xinput1_4.dll`
+2. 从发布包的 `Release\`（日常）或 `Debug\`（排障，日志更全）复制两个 DLL 到 Steam 根目录
+3. 若残留旧版 `dwmapi.dll` 代理，删除该文件
+4. 将 `opensteamtool.example.toml` 复制为 `<Steam>\opensteamtool.toml`；升级用户可保留现有配置
+5. Lua 配置放到 `<Steam>\config\lua\`，或在 `[lua] paths` 指定其他目录
+6. 重启 Steam
+
+Lua 示例：
+
+```lua
+addappid(1361510) -- 解锁 AppID 为 1361510 的游戏
+addappid(1361511, 1, "5954562e...") -- 解锁仓库并设置 depotKey
+addtoken(1361510, "2764735786934684318") -- 为受限 App 添加访问令牌
+
+setManifestid(1361511, "5656605350306673283") -- 固定 depot 的 manifest GID，大小默认为 0
+setManifestid(1361511, "5656605350306673283", 12345678) -- 指定 manifest 大小
+
+setAppTicket(1361510, "0100000000000000...")
+setETicket(1361510, "0100000000000000...")
+setStat(1361510, "76561197960287930")
+
+forcedenuvo(1361510) -- 强制按 Denuvo 游戏处理
+addprocess(1361510, "game.exe") -- 为指定 AppID 添加进程识别
+setEticketUrl("https://your-backend/eticket") -- 配置可选在线铸造地址
+```
+
+所有注册的 Lua 函数名不区分大小写，例如 `setAppTicket`、`setappticket`、`SETAPPTICKET` 等价。
+
+## 配置（可选）
+
+将 `opensteamtool.example.toml` 放在 Steam 根目录并命名为 `opensteamtool.toml`。不存在时使用默认值，不会自动创建。配置文件在 Steam 运行时被监听，有效改动会热重载。
+
+```toml
+[log]
+level = "info"
+
+[manifest]
+url = "opensteamtool"
+timeout_resolve_ms = 5000
+timeout_connect_ms = 5000
+timeout_send_ms = 10000
+timeout_recv_ms = 10000
+
+[stats]
+enable_api = true
+
+[presence]
+display = "spacewar"
+
+[lua]
+paths = []
+
+[inject]
+enabled = false
+# library_x64 = "OpenSteamTool.GameHook.x64.dll"
+# library_x86 = "OpenSteamTool.GameHook.x86.dll"
+
+[cloud]
+enabled = false
+# library = "cloud_redirect.dll"
+
+[denuvo]
+mode = "normal"
+
+[remote]
+# url_template = "https://your.server/{channel}/{component}/{sha256}.toml"
+# force_refresh = false
+
+[onlinefix]
+env_session = true
+
+[family]
+experimental_concurrent = false
+```
+
+完整配置项与注释见 [`opensteamtool.example.toml`](opensteamtool.example.toml)。
+
+### 通过 Lua 获取 Manifest
+
+支持两个清单请求码函数：
+
+- `fetch_manifest_code(gid)`：只接收 manifest GID
+- `fetch_manifest_code_ex(app_id, depot_id, gid)`：接收 AppID、DepotID 与 GID，推荐使用
+
+Lua 还可使用两个 HTTP 辅助函数：
+
+| 函数 | 签名 | 返回值 |
+|---|---|---|
+| `http_get` | `http_get(url [, headers])` | `body, status_code`，失败返回 `nil, error` |
+| `http_post` | `http_post(url, body [, headers])` | `body, status_code`，失败返回 `nil, error` |
+
+`headers` 是可选表，例如 `{["Key"]="Value"}`。
 
 ## 构建
 
-要求 Windows 10/11、CMake 3.20+、Visual Studio（MSVC x64）。部分环境需要显式指定工具集，例如 VS 18 用 `v145`。
+### 要求
+
+- Windows 10/11 x64
+- CMake 3.20+
+- Visual Studio 的 MSVC x64 工具链，例如 VS 2022 或 VS 18
+
+### 构建命令
 
 ```powershell
-build.bat                          # 自动探测生成器，构建 Release + Debug
-set TOOLSET=v145 && build.bat      # 指定 MSVC 工具集（生成器为 Visual Studio 时生效）
+build.bat
 ```
 
-产物是 `build\Release\` 与 `build\Debug\` 下各两个 DLL。
+```powershell
+set TOOLSET=v145 && build.bat
+```
 
-## 运行时
+默认构建 Release 与 Debug，并额外构建 `extract_tickets`。依赖项为 Lua 5.5、Detours、spdlog、protobuf 与 tomlplusplus，优先使用 `.deps` 下的预填源码。
 
-签名表与 IPC 元数据按客户端 DLL 的 SHA-256 取，命中本地缓存（`<Steam>\opensteamtool\{pattern,ipc}\<组件>\<sha>.toml`）时完全不联网。只有首次安装或 Steam 更新了客户端（哈希变化）才走内置镜像链取表。镜像全部不可达时仍可用旧缓存启动。需要强制刷新时配 `[remote] force_refresh = true`。
+### 输出
 
-唯一例外只在签名表：本次启动确有钩子函数在缓存表里定位不到时（镜像方事后为同一哈希补发过表），内核会在后台异步重新获取一次并写回缓存。每个模块每会话最多一次，不阻塞启动，新表下次启动生效。Release 版不写日志，该行为没有提示；要确认请用 Debug 版看 `main.log` 里的 `stale cached table … refreshing once this session`。
+- Debug：`build\Debug\OpenSteamTool.dll`、`build\Debug\xinput1_4.dll`
+- Release：`build\Release\OpenSteamTool.dll`、`build\Release\xinput1_4.dll`
+- 票据工具：`build\tools\<Config>\extract_tickets.exe`
 
-## 已知限制
+## 调试日志
 
-- 请求码：服务器已对非拥有者收口，能否下载取决于清单是否投喂成功（`depotcache` 与 Lua 取码两条路），不是所有游戏都能下。
-- `compat` 模式下游戏用户数据绑定出票账号是协议层必然（eticket 内的 SteamID 由 Valve 签名，无法伪造），已有存档需自行迁移。
-- eticket 在线铸造后端默认关闭，不随本仓库分发。
-- Steam 客户端大更新期间 Hook 签名可能失效，需要重新适配，历史记录见 git 提交信息。
-- Debug 版日志量大、性能略低，日常请用 Release。
+Debug 版在 `<Steam>\opensteamtool\` 下写入模块日志；Release 版不编译日志。
+
+| 文件 | 内容 |
+|---|---|
+| `main.log` | 初始化、配置加载、元数据加载 |
+| `ipc.log` | IPC 接口分发与身份改写 |
+| `netpacket.log` | 网络包收发与处理 |
+| `manifest.log` | 请求码获取与清单相关处理 |
+| `decryptionkey.log` | 仓库解密密钥注入 |
+| `keyvalue.log` | KeyValues 处理 |
+| `misc.log` | 引擎指针捕获与 AppID 解析 |
+| `achievement.log` | UserStats 请求与成就数据改写 |
+| `pics.log` | PICS 请求与分类 |
+| `package.log` | 包注入、许可判定与热重载增删 |
+| `onlinefix.log` | 联机会话与大厅处理 |
+| `richpresence.log` | 好友状态改写 |
+| `steamui.log` | SteamUI 钩子与库条目刷新 |
+| `pipe.log` | 管道握手、进程识别、Denuvo 授权 |
+| `platform.log` | 平台层日志 |
+| `inject.log` | 可选的游戏进程注入 |
+
+日志级别由 `[log] level` 控制。
+
+## 第三方组件与许可
+
+第三方组件来源与许可证见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)。开发、构建与子系统说明见 [`docs/dev/README.md`](docs/dev/README.md)。
 
 ## 免责声明
 
-本项目仅供学习与研究。请自行确认使用方式符合所在地法律、平台服务条款与软件许可协议，因使用本工具产生的后果由使用者自行承担。本项目按 GPL-3.0 分发，不提供任何担保。
+本项目仅供学习与研究，不包含游戏文件、清单文件或受版权保护的内容。请自行确认使用方式符合所在地法律、平台服务条款与软件许可协议，并支持正版。因使用本工具产生的后果由使用者自行承担。本项目按 GPL-3.0 分发，不提供任何担保。
