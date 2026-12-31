@@ -165,9 +165,12 @@ mode = "normal"
 #   2. 让 BIsSubscribedFromFamilySharing 返回 false；
 #   3. 出站 GamesPlayed(742/5410) 把该 App 的 owner_id 改成 1（WebSocket 与 UDP 两路）；
 #   4. 入站清空共享库锁状态(9405)、停玩通知(9406) 与 NotifyRunningApps.running_apps。
+#   5. 9406 命中当前在玩的已升级 App 且剩余时间不超过 70 秒（或未携带剩余时间）时，
+#      约 10 秒后沿原传输发送一条空 GamesPlayed(5410)，失败每 10 秒重试；新通知重置计时。
 #
-# 这是未验证的实验策略：客户端确实会按上述方式改写，但 Valve 服务端是否放行、
-# 倒计时后是否会以返回码 6 断线，静态分析不能保证。失败时把本项改回 false 并重启 Steam。
+# 这是未验证的实验策略：客户端会按上述方式改写和发送，但 Valve 服务端是否接受空 5410、
+# 倒计时后是否仍断线，静态分析不能保证；空 5410 也可能影响好友状态和游玩时长。
+# 出现异常时把本项改回 false 并重启 Steam。
 # 只在启动时安装实验钩子；从 false 改为 true 必须重启 Steam 才生效（true→false 可热关）。
 # 新目标暂不在上游签名表中，当前内置签名对应 steamclient64.dll SHA-256：
 #   ab7eded105e9c88bcd7a45fb34fc52a339ac99142725c53265ae98bf49f4d6b5

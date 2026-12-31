@@ -58,7 +58,7 @@ Lua 目录默认 `<Steam>\config\lua\`，`[lua] paths` 非空时只扫描列出�
 
 ## 线程与持久化
 
-除初始化与两个监听线程外，Hook 回调运行在 Steam 的 IPC、网络收发、界面与包处理线程；清单取码用 `std::async`，缺失重取、弹窗与会话看门狗用分离线程。`Hooks_Manifest` 另有一个在 Install 启动、Uninstall join 的重试线程：空 depot 登记表由互斥量与条件变量保护，到点后释放锁再调用 `Hooks_Package::RetryLicenseUpdate`，防止该调用重入 `BuildDepotDependency` 时自锁；Lua 监听线程清表时加锁并唤醒它。`NetPkt` 的布局索引与 `Hooks_NetPacket` 的登录态是原子变量。许可集合、库队列、清单 future 表、票据缓存、待投递队列与统计缓存有互斥量保护。
+除初始化与两个监听线程外，Hook 回调运行在 Steam 的 IPC、网络收发、界面与包处理线程；清单取码用 `std::async`，缺失重取、弹窗与会话看门狗用分离线程。`Hooks_Manifest` 另有一个在 Install 启动、Uninstall join 的重试线程：空 depot 登记表由互斥量与条件变量保护，到点后释放锁再调用 `Hooks_Package::RetryLicenseUpdate`，防止该调用重入 `BuildDepotDependency` 时自锁；Lua 监听线程清表时加锁并唤醒它。`Hooks_NetPacket` 的实验家庭共享在 Install 启动停玩确认线程，在卸载 Hook 前 join；待办、当前游玩集合和发送上下文由同一互斥量保护，发送在锁外执行，登录态变化会让旧代次失效。`NetPkt` 的布局索引与 `Hooks_NetPacket` 的登录态是原子变量。许可集合、库队列、清单 future 表、票据缓存、待投递队列与统计缓存有互斥量保护。
 
 以下状态没有同步，修改前需确认线程模型：`Hooks_NetPacket.cpp` 的收发缓冲与部分会话变量假设同一时刻只有一个发送或接收进入；好友播报缓存、`-onlinefix` 状态与环境变量会话状态分散在软断点、握手、网络与 IPC 回调；`DenuvoAuth` 映射表按注释假设只在单一 IPC 线程访问；`LuaConfig` 容器在热重载线程写入时可能与 Hook 线程读取并发。这些假设均未在源码中证明。
 

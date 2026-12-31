@@ -69,7 +69,7 @@ ZSteamTool 是注入 Steam 客户端的内核，共两个 DLL。用来解锁并�
 | `[cloud]` | 可选云存档重定向，默认关；需自备 `cloud_redirect.dll`，不随本仓库或 OSTGUI 分发 |
 | `[presence]` | 未拥有游戏对好友的显示方式。`display = "spacewar"`（默认）播报真实游戏名，`"none"` 跳过全部广播改写，仅用于排查 |
 | `[onlinefix]` | `env_session = true`（默认）按宿主会话的身份工作，可与 Steam 官方大厅互通；`false` 只保留 `-onlinefix` 命令行路线 |
-| `[family] experimental_concurrent` | 家庭共享并发实验，默认 `false`。手动设为 `true` 并重启 Steam 才启用；只影响纯家庭共享（不走 Lua 假入库），服务端是否放行未验证 |
+| `[family] experimental_concurrent` | 家庭共享并发实验，默认 `false`。手动设为 `true` 并重启 Steam 才启用；包含停玩通知确认（9406 后延迟发送空 5410），只影响纯家庭共享（不走 Lua 假入库），服务端是否放行未验证 |
 | `[remote]` | 自定义元数据镜像。默认镜像链首选 huanyuejue/steam-monitor，其次其 gh-proxy 入口、git.lua.tools、mmxlyo、OpenSteam001、madoiscool 及 jsDelivr；顺序以源码为准。表按 DLL 哈希缓存，命中时不联网 |
 
 ## 可选外部组件：CloudRedirect（云存档重定向）

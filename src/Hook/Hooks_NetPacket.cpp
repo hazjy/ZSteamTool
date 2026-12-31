@@ -3,6 +3,7 @@
 #include "Utils/Config/Config.h"
 #include "Hooks_Misc.h"
 #include "Hooks_FamilyBypass.h"
+#include "FamilyStopAckPolicy.h"
 #include "Hooks_Package.h"
 #include "Hooks_SteamUI.h"
 #include "HookMacros.h"
@@ -17,6 +18,7 @@
 #include "Utils/CloudRedirect/CloudRedirectPolicy.h"
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -27,7 +29,9 @@
 #include <string>
 #include <future>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "steam_messages.pb.h"
@@ -760,6 +764,8 @@ namespace Hooks_NetPacket_FamilySharing {
     // CheckAppOwnership/BIsSubscribedFromFamilySharing/出站 owner_id 改写配套，
     // 单独丢通知没有意义。默认关闭时这里仍是纯日志。
 
+    void ObserveStopPlaying(const CMsgClientSharedLibraryStopPlaying& msg);
+
     void ClearInboundBody(const char* reason, uint32 cbBody)
     {
         g_cbNewBody = 0;
@@ -792,6 +798,7 @@ namespace Hooks_NetPacket_FamilySharing {
         }
         LOG_NETPACKET_INFO("FamilySharing: StopPlaying seconds_left={} stop_apps=[{}]",
                            msg.has_seconds_left() ? msg.seconds_left() : -1, detail);
+        ObserveStopPlaying(msg);
     }
 
     // 运行列表只记录不修改，用于确认服务器对占用名额的判定。
@@ -836,6 +843,246 @@ namespace Hooks_NetPacket_FamilySharing {
             LOG_NETPACKET_INFO("FamilyConcurrent: GamesPlayed appid {} owner_id {} -> 1", appId, reported);
         }
         return changed;
+    }
+
+    // ── Experimental stop acknowledgement ─────────────────────────────
+    // A sample-equivalent close of the concurrent-play loop: hide 9406 from
+    // Steam, then tell the service (empty 5410) that this client stopped the
+    // game while the local process keeps running. The acknowledgement is built
+    // from a cloned GamesPlayed protocol header and sent through the original
+    // transport function on a worker thread, never through this file's shared
+    // send scratch buffers.
+
+    enum class FamilySendTransport { WebSocket, Udp };
+
+    struct FamilySendContext {
+        FamilySendTransport transport = FamilySendTransport::WebSocket;
+        void* object = nullptr;
+        uintptr_t udpArg4 = 0;
+        std::vector<uint8> protoHeader;
+        uint64_t epoch = 0;
+    };
+
+    std::mutex g_guardMutex;
+    std::condition_variable g_guardCv;
+    FamilyStopAckPolicy::PendingAck g_pendingAck;
+    std::unordered_set<AppId_t> g_playingUpgraded;
+    FamilySendContext g_sendContext;
+    bool g_hasSendContext = false;
+    uint64_t g_guardEpoch = 1;
+    uint64_t g_ackToken = 0;
+    bool g_ackWorkerStop = false;
+    bool g_guardSendInFlight = false;
+    std::atomic<bool> g_ackWorkerArmed{ false };
+    std::thread g_ackWorker;
+    std::atomic<uint64_t> g_ackJobSeq{ 1 };
+
+    uint64_t GuardNowMs()
+    {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+
+    uint64_t NextAckJobId()
+    {
+        const uint64_t seq = g_ackJobSeq.fetch_add(1, std::memory_order_relaxed);
+        const uint64_t mix = (static_cast<uint64_t>(GetCurrentProcessId() & 0xffffu) << 48)
+                           ^ (static_cast<uint64_t>(GetTickCount64() & 0xffffffffull) << 16)
+                           ^ (seq & 0xffffu);
+        return (mix == 0 || mix == UINT64_MAX) ? (seq | 1u) : mix;
+    }
+
+    // Defined after the transport hook declarations, once both original function
+    // pointers are in scope.
+    bool SendStopAck(const FamilySendContext& context);
+
+    void AckWorkerMain()
+    {
+        std::unique_lock lock(g_guardMutex);
+        for (;;) {
+            if (g_ackWorkerStop) return;
+            if (!g_pendingAck.active) {
+                g_guardCv.wait(lock, [] { return g_ackWorkerStop || g_pendingAck.active; });
+                continue;
+            }
+
+            const auto pending = g_pendingAck;
+            if (!Hooks_FamilyBypass::IsActive()) {
+                g_pendingAck = {};
+                LOG_NETPACKET_INFO("FamilyConcurrent: cancelled pending stop ack (feature disabled)");
+                continue;
+            }
+            if (g_playingUpgraded.count(pending.appId) == 0) {
+                g_pendingAck = {};
+                LOG_NETPACKET_INFO("FamilyConcurrent: cancelled pending stop ack for app {} (no longer playing)",
+                                   pending.appId);
+                continue;
+            }
+
+            const uint64_t now = GuardNowMs();
+            if (now < pending.dueMs) {
+                g_guardCv.wait_until(lock, std::chrono::steady_clock::now() +
+                                            std::chrono::milliseconds(pending.dueMs - now));
+                continue;
+            }
+
+            FamilyStopAckPolicy::PendingAck attempt;
+            if (!FamilyStopAckPolicy::TakeDue(g_pendingAck, now, g_guardEpoch, attempt)) continue;
+
+            if (!g_hasSendContext || g_sendContext.epoch != attempt.epoch) {
+                FamilyStopAckPolicy::Finish(g_pendingAck, attempt, false, now);
+                LOG_NETPACKET_WARN("FamilyConcurrent: stop ack for app {} has no current GamesPlayed send context; retry in 10s",
+                                   attempt.appId);
+                continue;
+            }
+
+            const FamilySendContext context = g_sendContext;
+            g_guardSendInFlight = true;
+            lock.unlock();
+            const bool sent = SendStopAck(context);
+            lock.lock();
+            g_guardSendInFlight = false;
+            g_guardCv.notify_all();
+            if (g_ackWorkerStop) return;
+            if (FamilyStopAckPolicy::Finish(g_pendingAck, attempt, sent, GuardNowMs())) {
+                if (sent) {
+                    LOG_NETPACKET_INFO("FamilyConcurrent: stop ack for app {} accepted by send path; pending cleared",
+                                       attempt.appId);
+                } else {
+                    LOG_NETPACKET_WARN("FamilyConcurrent: stop ack for app {} failed; retry in 10s",
+                                       attempt.appId);
+                }
+            }
+        }
+    }
+
+    void StopAckWorker();
+
+    void StartAckWorker()
+    {
+        if (!Config::GetFamilyExperimentalConcurrent()) return;
+        if (g_ackWorker.joinable()) StopAckWorker();
+        {
+            std::lock_guard lock(g_guardMutex);
+            g_ackWorkerStop = false;
+            g_pendingAck = {};
+            g_playingUpgraded.clear();
+            g_sendContext = {};
+            g_hasSendContext = false;
+            g_ackWorkerArmed.store(true, std::memory_order_release);
+            ++g_guardEpoch;
+        }
+        g_ackWorker = std::thread(AckWorkerMain);
+        LOG_INFO("FamilyConcurrent: stop-ack worker started");
+    }
+
+    void StopAckWorker()
+    {
+        {
+            std::lock_guard lock(g_guardMutex);
+            g_ackWorkerStop = true;
+            g_ackWorkerArmed.store(false, std::memory_order_release);
+            g_pendingAck = {};
+            g_playingUpgraded.clear();
+            g_sendContext = {};
+            g_hasSendContext = false;
+            ++g_guardEpoch;
+        }
+        g_guardCv.notify_all();
+        if (g_ackWorker.joinable()) g_ackWorker.join();
+    }
+
+    void OnSessionChanged()
+    {
+        uint64_t epoch = 0;
+        {
+            std::unique_lock lock(g_guardMutex);
+            epoch = ++g_guardEpoch;
+            g_pendingAck = {};
+            g_playingUpgraded.clear();
+            g_sendContext = {};
+            g_hasSendContext = false;
+            g_guardCv.notify_all();
+            // The network thread calls this before the old connection returns from
+            // RecvPkt. Let an already-running acknowledgement finish while that
+            // connection is still alive; a not-yet-started one sees the cleared epoch.
+            g_guardCv.wait(lock, [] { return !g_guardSendInFlight; });
+        }
+        LOG_NETPACKET_INFO("FamilyConcurrent: reset family guard state (epoch {})", epoch);
+    }
+
+    // Called after normal GamesPlayed rewriting, including when nothing was changed.
+    void TrackGamesPlayed(const CMsgClientGamesPlayed& msg)
+    {
+        if (!g_ackWorkerArmed.load(std::memory_order_acquire)) return;
+        bool cancelled = false;
+        AppId_t cancelledApp = 0;
+        std::unordered_set<AppId_t> next;
+        {
+            std::lock_guard lock(g_guardMutex);
+            for (int i = 0; i < msg.games_played_size(); ++i) {
+                const AppId_t appId = static_cast<AppId_t>(msg.games_played(i).game_id() & UINT32_MAX);
+                if (Hooks_FamilyBypass::IsUpgraded(appId)) next.insert(appId);
+            }
+            g_playingUpgraded.swap(next);
+            if (g_pendingAck.active && g_playingUpgraded.count(g_pendingAck.appId) == 0) {
+                cancelled = true;
+                cancelledApp = g_pendingAck.appId;
+                g_pendingAck = {};
+            }
+        }
+        if (cancelled) {
+            LOG_NETPACKET_INFO("FamilyConcurrent: cancelled pending stop ack for app {} (left GamesPlayed)",
+                               cancelledApp);
+        }
+        g_guardCv.notify_all();
+    }
+
+    void CaptureSendContext(FamilySendTransport transport, void* object, uintptr_t udpArg4,
+                            const uint8* pHdr, uint32 cbHdr)
+    {
+        if (!Hooks_FamilyBypass::IsActive() || object == nullptr || pHdr == nullptr ||
+            cbHdr == 0 || cbHdr > kMaxHdrSize)
+            return;
+        {
+            std::lock_guard lock(g_guardMutex);
+            g_sendContext.transport = transport;
+            g_sendContext.object = object;
+            g_sendContext.udpArg4 = udpArg4;
+            g_sendContext.protoHeader.assign(pHdr, pHdr + cbHdr);
+            g_sendContext.epoch = g_guardEpoch;
+            g_hasSendContext = true;
+        }
+        g_guardCv.notify_all();
+    }
+
+    void ObserveStopPlaying(const CMsgClientSharedLibraryStopPlaying& msg)
+    {
+        AppId_t matchedApp = 0;
+        AccountID_t matchedOwner = 0;
+        {
+            std::lock_guard lock(g_guardMutex);
+            if (!Hooks_FamilyBypass::IsActive()) return;
+            for (int i = 0; i < msg.stop_apps_size(); ++i) {
+                const auto& app = msg.stop_apps(i);
+                if (!app.has_app_id()) continue;
+                const AppId_t appId = app.app_id();
+                const bool upgraded = Hooks_FamilyBypass::IsUpgraded(appId);
+                const bool playing = g_playingUpgraded.count(appId) != 0;
+                if (!FamilyStopAckPolicy::ShouldSchedule(true, upgraded, playing,
+                                                         msg.has_seconds_left(), msg.seconds_left()))
+                    continue;
+                matchedApp = appId;
+                matchedOwner = app.has_owner_id() ? static_cast<AccountID_t>(app.owner_id()) : 0;
+                break;
+            }
+            if (matchedApp == 0) return;
+            FamilyStopAckPolicy::Schedule(g_pendingAck, matchedApp, matchedOwner,
+                                          GuardNowMs(), g_guardEpoch, ++g_ackToken);
+        }
+        g_guardCv.notify_all();
+        LOG_NETPACKET_INFO("FamilyConcurrent: scheduled empty GamesPlayed ack for app {} owner {} in 10s",
+                           matchedApp, matchedOwner);
     }
 
 } // namespace Hooks_NetPacket_FamilySharing
@@ -1488,6 +1735,8 @@ namespace Hooks_NetPacket_OnlineFix {
                                reported, lender, playedAppId);
         }
 
+        Hooks_NetPacket_FamilySharing::TrackGamesPlayed(msg);
+
         if (!patched) return false;
 
         g_cbSendNewBody = static_cast<uint32>(msg.ByteSizeLong());
@@ -2075,9 +2324,10 @@ namespace {
             uint64 eresult = 0;
             if (DecodeFirstVarintField(pBody, cbBody, eresult)) {
                 const bool loggedIn = eresult == 1;
-                g_loginState.store(static_cast<int>(loggedIn ? Hooks_NetPacket::LoginState::LoggedIn
-                                                             : Hooks_NetPacket::LoginState::LoggedOut),
-                                   std::memory_order_relaxed);
+                const int next = static_cast<int>(loggedIn ? Hooks_NetPacket::LoginState::LoggedIn
+                                                           : Hooks_NetPacket::LoginState::LoggedOut);
+                const int previous = g_loginState.exchange(next, std::memory_order_relaxed);
+                if (previous != next) Hooks_NetPacket_FamilySharing::OnSessionChanged();
                 LOG_NETPACKET_INFO("ClientLogOnResponse: eresult={} ({})", eresult,
                                    loggedIn ? "logged in" : "not logged in");
             } else {
@@ -2091,8 +2341,9 @@ namespace {
         case k_EMsgClientLoggedOff: {                  // 757
             uint64 eresult = 0;
             const bool decoded = DecodeFirstVarintField(pBody, cbBody, eresult);
-            g_loginState.store(static_cast<int>(Hooks_NetPacket::LoginState::LoggedOut),
-                               std::memory_order_relaxed);
+            const int next = static_cast<int>(Hooks_NetPacket::LoginState::LoggedOut);
+            const int previous = g_loginState.exchange(next, std::memory_order_relaxed);
+            if (previous != next) Hooks_NetPacket_FamilySharing::OnSessionChanged();
             if (decoded) {
                 LOG_NETPACKET_INFO("ClientLoggedOff: eresult={} (0=无 1=OK 6=别处登录 34=会话被替换 38=远端断开)",
                                    eresult);
@@ -2197,6 +2448,13 @@ namespace {
             result = oBBuildAndAsyncSendFrame(pObject, eWebSocketOpCode, pubData, cubData);
         }
 
+        if (result && Hooks_FamilyBypass::IsActive() &&
+            (eMsg == k_EMsgClientGamesPlayed || eMsg == k_EMsgClientGamesPlayedWithDataBlob)) {
+            Hooks_NetPacket_FamilySharing::CaptureSendContext(
+                Hooks_NetPacket_FamilySharing::FamilySendTransport::WebSocket,
+                pObject, 0, pHdr, cbHdr);
+        }
+
         return result;
     }
 
@@ -2273,7 +2531,8 @@ namespace {
             if (UnpackRaw(pubData, cubData, eMsg, pHdr, cbHdr, pBody, cbBody, "udp-send") &&
                 (eMsg == k_EMsgClientGamesPlayed || eMsg == k_EMsgClientGamesPlayedWithDataBlob)) {
                 CMsgClientGamesPlayed msg;
-                if (msg.ParseFromArray(pBody, cbBody) &&
+                const bool parsed = msg.ParseFromArray(pBody, cbBody);
+                if (parsed &&
                     Hooks_NetPacket_FamilySharing::ApplyOwnerOverrides(msg)) {
                     const size_t encoded = msg.ByteSizeLong();
                     if (encoded <= kMaxBodySize && msg.SerializeToArray(g_SendNewBody, kMaxBodySize)) {
@@ -2281,10 +2540,25 @@ namespace {
                         uint32 newSize = 0;
                         uint8* buf = ReplaceSendPacket(pubData, cbHdr, pHdr,
                                                        g_SendNewBody, g_cbSendNewBody, &newSize);
-                        if (buf) return oUdpQueueEncrypt(pObject, buf, newSize, arg4);
+                        if (buf) {
+                            const uintptr_t result = oUdpQueueEncrypt(pObject, buf, newSize, arg4);
+                            if (result && Hooks_FamilyBypass::IsActive()) {
+                                Hooks_NetPacket_FamilySharing::CaptureSendContext(
+                                    Hooks_NetPacket_FamilySharing::FamilySendTransport::Udp,
+                                    pObject, arg4, pHdr, cbHdr);
+                            }
+                            return result;
+                        }
                     }
                     LOG_NETPACKET_WARN("FamilyConcurrent: UDP GamesPlayed rewrite failed ({} bytes)", encoded);
                 }
+                const uintptr_t result = oUdpQueueEncrypt(pObject, pubData, cubData, arg4);
+                if (parsed && result && Hooks_FamilyBypass::IsActive()) {
+                    Hooks_NetPacket_FamilySharing::CaptureSendContext(
+                        Hooks_NetPacket_FamilySharing::FamilySendTransport::Udp,
+                        pObject, arg4, pHdr, cbHdr);
+                }
+                return result;
             }
         }
         return oUdpQueueEncrypt(pObject, pubData, cubData, arg4);
@@ -2292,6 +2566,63 @@ namespace {
 
 } // anonymous namespace
 
+bool Hooks_NetPacket_FamilySharing::SendStopAck(const FamilySendContext& context)
+{
+    if (!Hooks_FamilyBypass::IsActive()) return false;
+
+    CMsgProtoBufHeader header;
+    if (context.protoHeader.empty() ||
+        !header.ParseFromArray(context.protoHeader.data(),
+                               static_cast<int>(context.protoHeader.size()))) {
+        LOG_NETPACKET_WARN("FamilyConcurrent: captured GamesPlayed header is not a valid protobuf header");
+        return false;
+    }
+
+    // GamesPlayed is fire-and-forget: keep the session/routing fields, drop any
+    // stale correlation target, and allocate a fresh source job id per replay.
+    header.clear_jobid_target();
+    header.clear_target_job_name();
+    header.set_jobid_source(Hooks_NetPacket_FamilySharing::NextAckJobId());
+
+    const size_t headerBytes = header.ByteSizeLong();
+    if (headerBytes == 0 || headerBytes > kMaxHdrSize) {
+        LOG_NETPACKET_WARN("FamilyConcurrent: stop ack header size {} is out of range", headerBytes);
+        return false;
+    }
+
+    std::vector<uint8> serializedHeader(headerBytes);
+    if (!header.SerializeToArray(serializedHeader.data(), static_cast<int>(headerBytes))) {
+        LOG_NETPACKET_WARN("FamilyConcurrent: failed to serialize stop ack header");
+        return false;
+    }
+
+    std::vector<uint8> frame;
+    if (!FamilyStopAckPolicy::BuildProtoFrame(
+            static_cast<uint32_t>(k_EMsgClientGamesPlayedWithDataBlob),
+            serializedHeader.data(), static_cast<uint32>(serializedHeader.size()),
+            nullptr, 0, frame)) {
+        LOG_NETPACKET_WARN("FamilyConcurrent: failed to assemble empty GamesPlayed frame");
+        return false;
+    }
+
+    const bool udp = context.transport == Hooks_NetPacket_FamilySharing::FamilySendTransport::Udp;
+    const bool sent = udp
+        ? context.object != nullptr && oUdpQueueEncrypt != nullptr &&
+              oUdpQueueEncrypt(context.object, frame.data(), static_cast<uint32>(frame.size()),
+                               context.udpArg4) != 0
+        : context.object != nullptr && oBBuildAndAsyncSendFrame != nullptr &&
+              oBBuildAndAsyncSendFrame(context.object, k_eWebSocketOpCode_Binary,
+                                       frame.data(), static_cast<uint32>(frame.size()));
+
+    if (sent) {
+        LOG_NETPACKET_INFO("FamilyConcurrent: sent empty GamesPlayed ack eMsg=5410 bytes={} via {}",
+                           frame.size(), udp ? "udp" : "websocket");
+    } else {
+        LOG_NETPACKET_WARN("FamilyConcurrent: empty GamesPlayed ack send failed via {}",
+                           udp ? "udp" : "websocket");
+    }
+    return sent;
+}
 
 namespace Hooks_NetPacket {
     LoginState GetLoginState() {
@@ -2308,6 +2639,7 @@ namespace Hooks_NetPacket {
 
         // Experimental UDP path: opt-in only, so normal users get no extra detour.
         if (!Config::GetFamilyExperimentalConcurrent()) return;
+        Hooks_NetPacket_FamilySharing::StartAckWorker();
         void* target = Hooks_FamilyBypass::ResolveTarget("UdpQueueEncrypt");
         if (!target) {
             LOG_WARN("FamilyConcurrent: UdpQueueEncrypt hook unavailable; UDP GamesPlayed owner rewrite is inactive");
@@ -2325,6 +2657,7 @@ namespace Hooks_NetPacket {
     }
 
     void Uninstall() {
+        Hooks_NetPacket_FamilySharing::StopAckWorker();
         if (oUdpQueueEncrypt) {
             UNHOOK_BEGIN();
             if (!OSTPlatform::Detour::Detach(reinterpret_cast<void**>(&oUdpQueueEncrypt),

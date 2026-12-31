@@ -170,6 +170,7 @@ void Install() {
 }
 
 void Uninstall() {
+    g_started.store(false, std::memory_order_release);
     if (!oBIsSubscribedFromFamilySharing) return;
     UNHOOK_BEGIN();
     if (!OSTPlatform::Detour::Detach(reinterpret_cast<void**>(&oBIsSubscribedFromFamilySharing),

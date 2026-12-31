@@ -42,7 +42,7 @@ cmake --build build --config Release --target family_policy_selftest kernel_util
 Write-Output $LASTEXITCODE
 ```
 
-- `family_policy_selftest`：只验证 `OwnershipQualifies` 与 `ShouldRewriteOwner` 两个纯判定函数，不验证 Hook 安装、服务端是否接受报文或是否断线。它的断言在 Release 下也保持启用（CMake 加 `/UNDEBUG`）。
+- `family_policy_selftest`：验证 `OwnershipQualifies`、`ShouldRewriteOwner`，以及 `FamilyStopAckPolicy` 的 70/71 秒边界、10 秒调度与重试、同会话令牌、代次失效和空 5410 帧组装，不验证 Hook 安装、真实发送上下文、服务端是否接受报文或是否断线。它的断言在 Release 下也保持启用（CMake 加 `/UNDEBUG`）。
 - `kernel_utils_selftest`：验证 `NetPkt` 对现行、旧版、第三种未知布局与坏首部的处理、缓存读写、`ManifestDepotRetry` 的原因分类优先级和 2/10/30 s 调度，以及假授权基础 App 保留 Lua 修改时间、DLC 使用固定旧购买时间且排除无效父 AppID 的判定。用始终启用的 `CHECK` 宏，曾把调度断言故意改错确认进程非零退出后恢复。
 - `cloud_redirect_policy_selftest`：验证 `CloudRedirectPolicy::FilterRedirectedApps` 的去零、去重、保留输入顺序，以及 `PlanPlaytimeMerge` 对无许可 App 的筛选、已存在 App 的原地更新/不存在 App 的追加标记、全零数据跳过和“先过滤 license 再调用 `CR_GetPlaytime`”的调用顺序。它不验证 `cloud_redirect.dll` 的导出解析、147 报文改写、protobuf 字段兼容或真实游玩时长是否在库页显示。
 - `pics_policy_selftest`：用独立线格式夹具验证 8904 响应字段号、未知 ID 与截断拒绝，以及 `PicsRequest::Amend` 的补缺失 ID、token 保留/补齐、幂等、空配置不改写、102 个 App 的大批次、始终保留原生 `meta_data_only` 与 job 字段。它不验证真实 Steam 的 PICS 响应、原生 HTTP 拉取、Hook 安装或 SteamUI 是否显示。
@@ -59,7 +59,7 @@ Write-Output $LASTEXITCODE
 
 | 范围 | 源码不能确认的部分 | 最小证据 |
 |---|---|---|
-| 家庭共享并发实验 | 服务端是否接受升级许可与 `owner_id=1`、倒计时后是否断线 | 完整共享会话的 `package.log`、`netpacket.log` 与掉线结果 |
+| 家庭共享并发实验 | 服务端是否接受升级许可、`owner_id=1` 与空 5410，倒计时后是否断线 | 双账号完整共享会话的 `package.log`、`netpacket.log` 与掉线结果 |
 | 联机会话与大厅 | 能否稳定建房、弹邀请、被对端加入，其它游戏是否适用 | 两端同配的大厅响应与对端加入过程 |
 | Denuvo 与授权 | 激活成败、设备 token 失效时机、各类失败码 | 游戏报错与 `ipc.log`、`netpacket.log`、`pipe.log` |
 | 云存档重定向与进程注入 | 自备 `cloud_redirect.dll` 或注入 DLL 是否生效 | `main.log`、`inject.log` 与游戏侧现象 |
