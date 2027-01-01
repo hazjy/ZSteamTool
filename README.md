@@ -22,7 +22,7 @@
 ## 功能特性
 
 ### 项目基础
-- 基于 OpenSteamTool（代码起点）继续维护，并合并 BetterSteamTools 等同源上游的改动，按 GPL-3.0 分发
+- 基于 OpenSteamTool 与 BetterSteamTools 等上游开源项目，按 GPL-3.0 分发
 - 配套图形界面 [OSTGUI](https://github.com/hazjy/OSTGUI) 负责清单源管理、入库、联机启动与 D 加密模式开关，内核是它的运行后端
 
 ### 核心解锁
@@ -57,7 +57,7 @@
 - Denuvo 游戏需要真实拥有该游戏账号的票据数据；导入的 `AppTicket` 与 `ETicket` 必须同属该账号，纯假入库无法通过 Denuvo 激活
 - 使用 Lua 的 `setAppTicket(appid, "hex")` 和 `setETicket(appid, "hex")` 将票写入平台凭据存储
 - Lua 管辖 App 的入站所有权票在响应成功且票有效时会被捕获并写入凭据库，后续请求可使用该票源
-- 新增 `[denuvo] mode`：
+- Denuvo 身份模式由 `[denuvo] mode` 控制：
   - `normal`（默认）：只在授权握手期间使用票据账号，其余时间游戏看到当前登录账号，按游戏内 SteamID 派生的用户数据归本账号
   - `compat`：整场让游戏看到票据账号，供严格校验 SteamID 的游戏使用；按游戏内 SteamID 派生的用户数据归出票账号，已有存档可能不可见
 - `forcedenuvo(appid)` 只跳过保护扫描并强制按 Denuvo 游戏处理，不提供票据，也不保证激活成功
@@ -100,7 +100,7 @@ setETicket(1361510, "...")
 - 支持环境变量会话，默认启用 `[onlinefix] env_session = true`：由 OnlineHost 等外部启动器设置 `SteamAppId`、`SteamGameId`、`SteamOverlayGameId` 后拉起游戏，不经过 Steam 启动
 - 环境变量会话仅对该 App 已在 Lua 登记且会话身份与真实 AppID 不同的进程生效，使客户端内部对当前进程的 AppID 判断与会话身份一致
 - 按既有实测，环境变量会话可正常创建大厅并弹出邀请；对端加入与其他游戏的适用性尚未验证
-- `-onlinefix` 命令行路线保留三项一致性处理：LobbyInvite 回调改写、覆盖层保持会话身份（默认 480，自定义时为指定值）、Persona 好友条目改写
+- `-onlinefix` 命令行路线包含三项一致性处理：LobbyInvite 回调改写、覆盖层保持会话身份（默认 480，自定义时为指定值）、Persona 好友条目改写
 - `[presence] display` 控制未拥有游戏对好友的显示方式：
   - `spacewar`（默认）：播报真实游戏名
   - `none`：跳过好友播报中的游戏名与富状态改写；`-onlinefix` 好友条目改写、家庭共享上报改写与邀请回调仍生效，仅用于排查
@@ -121,8 +121,8 @@ setETicket(1361510, "...")
 - 内核与 OSTGUI 均不附带 `cloud_redirect.dll`；启用 `[cloud]` 时需自备 DLL，默认加载 `<Steam>\cloud_redirect.dll`，可用 `[cloud] library` 指定绝对路径或相对 Steam 根目录的路径
 
 ### 分发与裁剪
-- 启动路径不接入 Tokeer（`bst://` 兑换码桥）与内核自更新，改为手动部署两个 DLL
-- 不启用 eticket 在线铸造；仅配置了 `setEticketUrl` 或编译期 `OST_ETICKET_URL` 时才请求外部铸造服务
+- 启动路径不启用 Tokeer（`bst://` 兑换码桥）与内核自更新，内核以两个 DLL 手动部署
+- eticket 在线铸造默认关闭；仅在配置了 `setEticketUrl` 或编译期 `OST_ETICKET_URL` 时请求外部铸造服务
 - 两个 DLL：
   - `OpenSteamTool.dll`：主逻辑，Hook、配置、Lua、票据与身份处理
   - `xinput1_4.dll`：加载器，Steam 启动时自动加载主 DLL
