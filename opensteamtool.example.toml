@@ -65,8 +65,8 @@ enable_api = true
 [presence]
 # 未拥有游戏（addappid 入库）如何显示给好友。
 #   "spacewar" → 改写富状态，让好友看到真实游戏名（默认）
-#   "none"     → 跳过全部好友广播改写：未拥有游戏对好友不可见，-onlinefix
-#                游戏回落到 Spacewar。仅用于排查，正常不需要修改。
+#   "none"     → 跳过好友播报中的游戏名与富状态改写；-onlinefix 好友条目改写、
+#                家庭共享上报改写与邀请回调仍生效。仅用于排查。
 display = "spacewar"
 
 # Lua config directory. When this list is non-empty the kernel scans EXACTLY these
@@ -81,12 +81,17 @@ display = "spacewar"
 [lua]
 # paths = []
 
-[inject]
-# Optional library injection into game processes.
-# The injected library must match the target process architecture.
-enabled = false
-# library_x64 = "OpenSteamTool.GameHook.x64.dll"
-# library_x86 = "OpenSteamTool.GameHook.x86.dll"
+# [[inject]]
+# Optional DLL injection into matching game processes; repeat the block for
+# multiple DLLs. The injected DLL must match the target process architecture.
+# path is required; relative paths resolve against the Steam root directory.
+# all_games defaults to false: only Lua-unlocked games are matched.
+# when_appids and when_cmdline are optional filters; both must match when set.
+# [[inject]]
+# path = "OpenSteamTool.GameHook.x64.dll"
+# all_games = false
+# when_appids = [1361510]
+# when_cmdline = "-your-flag"
 
 [cloud]
 # Optional external component CloudRedirect: cloud save redirection for
@@ -161,17 +166,17 @@ mode = "normal"
 [family]
 # 实验功能：家庭共享并发游玩（默认关闭）。
 #
-# 开启后，内核只对“真实家庭共享/借用、许可有效且不在 Lua 假入库路径里”的游戏：
+# 开启后，许可升级与 owner_id 改写只对“真实家庭共享/借用、许可有效且不在 Lua 假入库路径里”的游戏；部分入站清理全局生效：
 #   1. 在 CheckAppOwnership 里把许可叠加成已拥有/已释放/非借用（保留 bFamilyShared）；
-#   2. 让 BIsSubscribedFromFamilySharing 返回 false；
+#   2. 让 BIsSubscribedFromFamilySharing 对任意非零 AppID 返回 false（全局生效）；
 #   3. 出站 GamesPlayed(742/5410) 把该 App 的 owner_id 改成 1（WebSocket 与 UDP 两路）；
-#   4. 入站清空共享库锁状态(9405)、停玩通知(9406) 与 NotifyRunningApps.running_apps。
+#   4. 入站清空共享库锁状态(9405)、停玩通知(9406) 与 NotifyRunningApps.running_apps（全局生效）。
 #   5. 9406 命中当前在玩的已升级 App 且剩余时间不超过 70 秒（或未携带剩余时间）时，
 #      约 10 秒后沿原传输发送一条空 GamesPlayed(5410)，失败每 10 秒重试；新通知重置计时。
 #
 # 这是未验证的实验策略：客户端会按上述方式改写和发送，但 Valve 服务端是否接受空 5410、
 # 倒计时后是否仍断线，静态分析不能保证；空 5410 也可能影响好友状态和游玩时长。
-# 出现异常时把本项改回 false 并重启 Steam。
+# 出现异常时把本项改回 false 即可停用。
 # 只在启动时安装实验钩子；从 false 改为 true 必须重启 Steam 才生效（true→false 可热关）。
 # 新目标暂不在上游签名表中，当前内置签名对应 steamclient64.dll SHA-256：
 #   ab7eded105e9c88bcd7a45fb34fc52a339ac99142725c53265ae98bf49f4d6b5

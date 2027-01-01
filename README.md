@@ -28,94 +28,100 @@
 ### 核心解锁
 - 解锁未拥有的游戏及其 DLC，并通过 Lua 配置自动加载仓库解密密钥
 - 使用 `addtoken` 添加访问令牌，解锁需要令牌的保护游戏或 DLC
-- 使用 `setManifestid` 固定 manifest GID，阻止特定游戏或 depot 被更新
+- 使用 `setManifestid(depotId, gid)` 按 depot 固定 manifest GID，阻止对应 depot 被更新
 - 使用 `setLegacyCdKey` 提供旧式 CD Key
 - 清单由用户或 OSTGUI 投喂到 `<Steam>\depotcache\`；内核不下载清单，只提供许可、解密密钥、GID 覆盖与清单请求码
-- 清单请求码由 Lua 的 `fetch_manifest_code` / `fetch_manifest_code_ex` 获取，未定义时使用 `[manifest] url` 指定的上游接口
+- 清单请求码优先由 Lua 的 `fetch_manifest_code` / `fetch_manifest_code_ex` 获取，Lua 未给出结果时回落到 `[manifest] url` 指定的上游接口
 
 ### 热重载
 - 在 Lua 监视目录中添加、修改、删除 Lua 文件会自动触发重载，无需重启 Steam
-- 内核配置 `opensteamtool.toml` 同样会在改动后热重载
+- 多数内核配置项在 `opensteamtool.toml` 改动后热重载，例外见配置一节
 
 ### 库与界面
 - 假入库的 App 会自动加入 Steam 库，删除 Lua 配置后自动移出
-- 修复热重载新增未安装游戏时整批缺席的问题，并保留原生 appinfo 刷新流程
-- 修复假授权 DLC 因购买时间被误判而反复显示“新 DLC 已添加至您的账户”
 
 ### 注入
-- 通过 `[inject]` 配置可选游戏进程库注入
-- 配置 `enabled`、`library_x64` 和 `library_x86`；注入库必须与目标进程架构匹配，路径可以是绝对路径或相对于 Steam 根目录
+- 通过 `[[inject]]` 数组配置可选游戏进程库注入，每项必须提供 `path`；被注入的 DLL 必须与目标进程架构匹配
+- `path` 可以是绝对路径，也可以是相对 Steam 根目录的路径
+- `all_games` 默认为 `false`，只对 Lua 已解锁的游戏生效；设为 `true` 且未设置筛选条件时对所有识别出的游戏进程生效
+- `when_appids = [AppID, ...]` 限定适用的 AppID，`when_cmdline = "..."` 要求游戏命令行包含指定子串；两项可同时使用
 
 ### 家庭共享
-- Lua 假入库游戏可绕过家庭共享限制运行，且不按真实 AppID 占用出借方名额
-- 可选实验项 `[family] experimental_concurrent` 支持纯家庭共享游戏并发游玩
-- 并发实验默认关闭，包含许可叠加、共享锁与停玩通知处理；需设为 `true` 并重启 Steam 才启用，服务端是否接受未验证
+- 家庭共享与借用是 Steam 面向正版游戏的许可类型；Lua 假入库不是家庭共享，也不属于以下并发策略的作用对象
+- 默认关闭的实验项 `[family] experimental_concurrent = true` 并重启 Steam 后，对真实共享或借用、未过期且未走 Lua 假入库分支的许可，在客户端升级共享状态，并改写已升级 App 的共享占用上报；停玩确认仅针对已升级且在玩的 App
+- 实验开启期间，`BIsSubscribedFromFamilySharing` 对任意非零 AppID 返回 `false`，入站共享库锁状态、停玩通知与运行应用列表的清理对客户端全局生效，并非逐游戏生效
+- 服务端是否接受升级后的许可、占用上报与空停玩确认均未验证；从 `false` 改为 `true` 需重启 Steam，运行中改回 `false` 会立即停用
 
 ### 兼容 Denuvo 和 SteamStub 保护的游戏
-- SteamStub 保护的游戏不需要显式 `AppTicket`，内核可复用本地 ConfigStore 令牌伪造请求的 AppID
+- 仅受 SteamStub 保护的游戏不需要显式 `AppTicket`：内核从本地 ConfigStore 读取 228980、480 或 7 的供体票，替换其中的 AppID 后交给游戏
+- Denuvo 游戏需要真实拥有该游戏账号的票据数据；导入的 `AppTicket` 与 `ETicket` 必须同属该账号，纯假入库无法通过 Denuvo 激活
 - 使用 Lua 的 `setAppTicket(appid, "hex")` 和 `setETicket(appid, "hex")` 将票写入平台凭据存储
-- 响应的所有权票会被捕获并缓存，后续请求可使用该票源
+- Lua 管辖 App 的入站所有权票在响应成功且票有效时会被捕获并写入凭据库，后续请求可使用该票源
 - 新增 `[denuvo] mode`：
-  - `normal`（默认）：只在授权握手期间使用票据账号，其余时间按当前登录账号运行，存档与云存档归自己账号
-  - `compat`：整场使用票据账号，供严格校验 SteamID 的游戏使用；该游戏的用户数据与云存档会归到出票账号
-- `forcedenuvo(appid)` 可跳过保护扫描并强制按 Denuvo 游戏处理
+  - `normal`（默认）：只在授权握手期间使用票据账号，其余时间游戏看到当前登录账号，按游戏内 SteamID 派生的用户数据归本账号
+  - `compat`：整场让游戏看到票据账号，供严格校验 SteamID 的游戏使用；按游戏内 SteamID 派生的用户数据归出票账号，已有存档可能不可见
+- `forcedenuvo(appid)` 只跳过保护扫描并强制按 Denuvo 游戏处理，不提供票据，也不保证激活成功
 
-#### 使用 `extract_tickets` 提取令牌
+#### 使用 `extract_tickets` 提取票据
 
-在 Steam 运行并登录到**拥有**目标游戏的账户的机器上运行：
+工具随 `build.bat` 构建，不包含在内核发布包中。在 Steam 运行并登录到**拥有**目标游戏的账户的机器上运行：
 
 ```powershell
 build\tools\Release\extract_tickets.exe 1361510
 ```
 
-工具会加载本机 `steamclient64.dll`，在当前目录的 `<AppId>\` 下生成：
+工具会加载本机 `steamclient64.dll`，在当前目录的 `<AppId>\` 下生成 `tickets.txt`；只有成功获取对应票据时才写出二进制文件：
 
-- `appticket.bin`：原始所有权票
-- `eticket.bin`：原始加密票
-- `tickets.txt`：十六进制摘要
+- `tickets.txt`：包含 AppID、票据长度与完整十六进制串；无法获取的票写为 `appticket:null` 或 `eticket:null`
+- `appticket.bin`：获取成功时的原始所有权票
+- `eticket.bin`：获取成功时的原始加密票
 
-将摘要粘贴到 Lua：
+将 `tickets.txt` 中冒号后的完整十六进制串填入 Lua，不要复制 `appticket(…bytes):` 前缀：
 
 ```lua
 setAppTicket(1361510, "14000000...")
 setETicket(1361510, "...")
 ```
 
-无法获取的票写为 `appticket:null` / `eticket:null`。从非拥有账户提取的票无效。
+从非拥有账户提取的票无效。
 
 ### 统计和成就
-- 为未拥有的游戏提供统计与成就数据
+- 为 Lua 管辖的未拥有游戏接管 UserStats 请求与响应，使用指定 SteamID 的统计数据
+- 旧式 `Player.GetUserStats#1` 请求仅在未携带 `sha_schema` 时改写；携带 `sha_schema` 的请求直接跳过
 - 使用 `setStat(appid, "steamid")` 指定使用哪个 SteamID 的数据
 - 未配置 `setStat` 且 `[stats] enable_api = true`（默认）时，查询 `https://stats.luastools.xyz/{appid}`
 - 优先级：`setStat` > stats API > 默认 SteamID `76561198028121353`
-- 未受 Lua 管辖的 App 与 Steam 真拥有的游戏不被改写
+- 对命中的 Lua App，响应体会清空原 `stats` 与 `achievement_blocks`；成就块仅在 CloudRedirect 活动且返回数据时回填
+- 请求体与响应体的归属过滤只针对 Lua 管辖且未被标记为真拥有的 App；147 响应头的结果字段会统一置为成功
 
 ### 联机会话
 - 在 Steam 启动参数中添加 `-onlinefix` 启用基于 Spacewar(480) 的在线游戏
-- `-onlinefix=<appid>` 可自定义会话身份，`-realappid` 可抑制 P2P 启动后的 `GetAppID` 切回真实 AppID
+- `-onlinefix=<appid>` 可自定义会话身份，`-realappid` 可抑制 P2P 启动后的身份翻转，使 `GetAppID` 始终返回真实 AppID
 - 支持环境变量会话，默认启用 `[onlinefix] env_session = true`：由 OnlineHost 等外部启动器设置 `SteamAppId`、`SteamGameId`、`SteamOverlayGameId` 后拉起游戏，不经过 Steam 启动
-- 环境变量会话会让客户端内部对当前进程的 AppID 判断与会话身份一致，可使用 Steam 官方大厅匹配
-- 保留 `-onlinefix` 的三项一致性处理：LobbyInvite 回调改写、覆盖层保持 480、Persona 好友条目改写
+- 环境变量会话仅对该 App 已在 Lua 登记且会话身份与真实 AppID 不同的进程生效，使客户端内部对当前进程的 AppID 判断与会话身份一致
+- 按既有实测，环境变量会话可正常创建大厅并弹出邀请；对端加入与其他游戏的适用性尚未验证
+- `-onlinefix` 命令行路线保留三项一致性处理：LobbyInvite 回调改写、覆盖层保持会话身份（默认 480，自定义时为指定值）、Persona 好友条目改写
 - `[presence] display` 控制未拥有游戏对好友的显示方式：
   - `spacewar`（默认）：播报真实游戏名
-  - `none`：跳过全部广播改写，仅用于排查
+  - `none`：跳过好友播报中的游戏名与富状态改写；`-onlinefix` 好友条目改写、家庭共享上报改写与邀请回调仍生效，仅用于排查
 
 ### 元数据与客户端兼容
-- 不再内置固定字节签名，签名表与 IPC 元数据按 `steamclient64.dll`、`steamui.dll` 的 SHA-256 获取
-- 表缓存到 `<Steam>\opensteamtool\{pattern,ipc}\<组件>\<sha256>.toml`，命中缓存时不联网
-- 缓存缺失、坏表或配置 `force_refresh = true` 时从镜像链获取
-- 默认镜像链：huanyuejue/steam-monitor 及其 gh-proxy 入口、git.lua.tools、mmxlyo、OpenSteam001、madoiscool 与 jsDelivr；顺序以源码为准
-- 需要使用自有镜像时，通过 `[remote] url_template` 替换内置链
-- 某个 Hook 函数在缓存表中缺失时，仅对对应模块后台重取一次，不阻塞 Steam 启动；新表在下次启动生效
+- 常规 Hook 不内置固定字节签名；签名表按 `steamclient64.dll` 与 `steamui.dll` 的 SHA-256 获取，IPC 元数据只按 `steamclient64.dll` 的 SHA-256 获取
+- 家庭共享实验的两个 Hook 目标在元数据缺失时回退到内置字节签名，并要求命中位置是 `.pdata` 中的函数入口
+- 表缓存到 `<Steam>\opensteamtool\{pattern,ipc}\<组件>\<sha256>.toml`，命中缓存时通常不联网；`force_refresh = true` 或签名表缺少 Hook 触发后台重取时除外
+- 缓存缺失、缓存表无效或配置 `force_refresh = true` 时从镜像链获取；镜像全部不可达时回退到同哈希的旧缓存
+- 默认镜像链依次为 huanyuejue/steam-monitor raw、gh-proxy 的 huanyuejue 入口、git.lua.tools、mmxlyo、OpenSteam001（raw、jsDelivr）、madoiscool（raw、jsDelivr）；顺序以源码为准
+- 需要使用自有镜像时，通过 `[remote] url_template` 整体替换内置链；每项必须包含 `{channel}`、`{component}`、`{sha256}`
+- 缓存签名表缺少 Hook 函数或扫描失败时，后台重取该模块签名表一次，不阻塞 Steam 启动，新表在下次启动生效；IPC 元数据只在整表无效或缺少必需接口时删除缓存并重取一次
 
 ### 可选外部组件
 - **CloudRedirect**：云存档重定向的可选外部组件，候选仓库：
   - <https://github.com/hazjy/CloudRedirect>（fork）
   - <https://github.com/huanyuejue/CloudRedirect>
-- 内核与 OSTGUI 均不附带 `cloud_redirect.dll`，启用 `[cloud]` 时需自备 DLL 并在配置中指定路径
+- 内核与 OSTGUI 均不附带 `cloud_redirect.dll`；启用 `[cloud]` 时需自备 DLL，默认加载 `<Steam>\cloud_redirect.dll`，可用 `[cloud] library` 指定绝对路径或相对 Steam 根目录的路径
 
 ### 分发与裁剪
-- 剔除 Tokeer（`bst://` 兑换码桥）与内核自更新，改为手动部署两个 DLL
+- 启动路径不接入 Tokeer（`bst://` 兑换码桥）与内核自更新，改为手动部署两个 DLL
 - 不启用 eticket 在线铸造；仅配置了 `setEticketUrl` 或编译期 `OST_ETICKET_URL` 时才请求外部铸造服务
 - 两个 DLL：
   - `OpenSteamTool.dll`：主逻辑，Hook、配置、Lua、票据与身份处理
@@ -126,7 +132,7 @@ setETicket(1361510, "...")
 1. 备份 Steam 根目录现有的 `OpenSteamTool.dll`、`xinput1_4.dll`
 2. 从发布包的 `Release\`（日常）或 `Debug\`（排障，日志更全）复制两个 DLL 到 Steam 根目录
 3. 若残留旧版 `dwmapi.dll` 代理，删除该文件
-4. 将 `opensteamtool.example.toml` 复制为 `<Steam>\opensteamtool.toml`；升级用户可保留现有配置
+4. 发布包根目录已提供 `opensteamtool.toml`，将其放到 Steam 根目录；源码构建用户可将 `opensteamtool.example.toml` 复制为 `<Steam>\opensteamtool.toml`。升级用户可保留现有配置
 5. Lua 配置放到 `<Steam>\config\lua\`，或在 `[lua] paths` 指定其他目录
 6. 重启 Steam
 
@@ -134,30 +140,31 @@ Lua 示例：
 
 ```lua
 addappid(1361510) -- 解锁 AppID 为 1361510 的游戏
-addappid(1361511, 1, "5954562e...") -- 解锁仓库并设置 depotKey
+addappid(1361511, 1, "5954562e7f5260400040a818bc29b60b335bb690066ff767e20d145a3b6b4af0") -- 解锁仓库并设置 depotKey
 addtoken(1361510, "2764735786934684318") -- 为受限 App 添加访问令牌
 
-setManifestid(1361511, "5656605350306673283") -- 固定 depot 的 manifest GID，大小默认为 0
-setManifestid(1361511, "5656605350306673283", 12345678) -- 指定 manifest 大小
+setManifestid(1361511, "5656605350306673283") -- 固定 depot 的 manifest GID
+-- setManifestid 的第三个参数会被忽略，manifest 大小固定为 0
 
 setAppTicket(1361510, "0100000000000000...")
 setETicket(1361510, "0100000000000000...")
 setStat(1361510, "76561197960287930")
+setLegacyCdKey(1361510, "XXXXX-XXXXX-XXXXX") -- 提供旧式 CD Key
 
 forcedenuvo(1361510) -- 强制按 Denuvo 游戏处理
 addprocess(1361510, "game.exe") -- 为指定 AppID 添加进程识别
 setEticketUrl("https://your-backend/eticket") -- 配置可选在线铸造地址
 ```
 
-所有注册的 Lua 函数名不区分大小写，例如 `setAppTicket`、`setappticket`、`SETAPPTICKET` 等价。
+通过 `register_func` 注册的 Lua 函数名不区分大小写，例如 `setAppTicket`、`setappticket`、`SETAPPTICKET` 等价；`fetch_manifest_code` 与 `fetch_manifest_code_ex` 按精确的小写全局名查找。
 
 ## 配置（可选）
 
-将 `opensteamtool.example.toml` 放在 Steam 根目录并命名为 `opensteamtool.toml`。不存在时使用默认值，不会自动创建。配置文件在 Steam 运行时被监听，有效改动会热重载。
+将 `opensteamtool.example.toml` 放在 Steam 根目录并命名为 `opensteamtool.toml`。不存在时使用默认值，不会自动创建。配置文件在 Steam 运行时被监听，多数选项支持热重载；`[cloud]` 只在启动时读取，`[family] experimental_concurrent` 从 `false` 改为 `true` 需要重启 Steam，运行中改回 `false` 会立即停用，`[onlinefix] env_session` 只影响之后的握手。
 
 ```toml
 [log]
-level = "info"
+level = "debug"
 
 [manifest]
 url = "opensteamtool"
@@ -175,10 +182,11 @@ display = "spacewar"
 [lua]
 paths = []
 
-[inject]
-enabled = false
-# library_x64 = "OpenSteamTool.GameHook.x64.dll"
-# library_x86 = "OpenSteamTool.GameHook.x86.dll"
+# [[inject]]
+# path = "OpenSteamTool.GameHook.x64.dll"
+# all_games = false
+# when_appids = [1361510]
+# when_cmdline = "-your-flag"
 
 [cloud]
 enabled = false
@@ -198,7 +206,7 @@ env_session = true
 experimental_concurrent = false
 ```
 
-完整配置项与注释见 [`opensteamtool.example.toml`](opensteamtool.example.toml)。
+配置示例与注释见 [`opensteamtool.example.toml`](opensteamtool.example.toml)。
 
 ### 通过 Lua 获取 Manifest
 
@@ -211,8 +219,8 @@ Lua 还可使用两个 HTTP 辅助函数：
 
 | 函数 | 签名 | 返回值 |
 |---|---|---|
-| `http_get` | `http_get(url [, headers])` | `body, status_code`，失败返回 `nil, error` |
-| `http_post` | `http_post(url, body [, headers])` | `body, status_code`，失败返回 `nil, error` |
+| `http_get` | `http_get(url [, headers])` | `body, status_code`，失败返回 `nil, "HTTP request failed"` |
+| `http_post` | `http_post(url, body [, headers])` | `body, status_code`，失败返回 `nil, "HTTP request failed"` |
 
 `headers` 是可选表，例如 `{["Key"]="Value"}`。
 
@@ -226,11 +234,11 @@ Lua 还可使用两个 HTTP 辅助函数：
 
 ### 构建命令
 
-```powershell
+```bat
 build.bat
 ```
 
-```powershell
+```bat
 set TOOLSET=v145 && build.bat
 ```
 
@@ -253,7 +261,7 @@ Debug 版在 `<Steam>\opensteamtool\` 下写入模块日志；Release 版不编�
 | `netpacket.log` | 网络包收发与处理 |
 | `manifest.log` | 请求码获取与清单相关处理 |
 | `decryptionkey.log` | 仓库解密密钥注入 |
-| `keyvalue.log` | KeyValues 处理 |
+| `keyvalue.log` | 预留模块日志；当前启动路径未安装 KeyValues Hook，文件为空 |
 | `misc.log` | 引擎指针捕获与 AppID 解析 |
 | `achievement.log` | UserStats 请求与成就数据改写 |
 | `pics.log` | PICS 请求与分类 |
