@@ -7,7 +7,7 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ilammy/msvc-dev-cmd@v1
 
@@ -24,13 +24,13 @@ jobs:
         run: cmake --build build --config Debug --target ipc_codegen extract_tickets
 
       - name: Upload Release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenSteamTool-Tools-Release
           path: build/tools/Release/
 
       - name: Upload Debug artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenSteamTool-Tools-Debug
           path: build/tools/Debug/
