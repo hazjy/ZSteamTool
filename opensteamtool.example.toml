@@ -96,7 +96,7 @@ display = "spacewar"
 [cloud]
 # Optional external component CloudRedirect: cloud save redirection for
 # unlocked ("lua") games. Candidate repositories:
-# https://github.com/hazjy/CloudRedirect and https://github.com/huanyuejue/CloudRedirect.
+# https://github.com/hazjy/cloud-redirect and https://github.com/huanyuejue/CloudRedirect.
 # When enabled, OpenSteamTool loads cloud_redirect.dll inside Steam and routes
 # unlicensed Lua apps (addappid, without a valid owned/shared license) to
 # CloudRedirect's cloud-save engine. Truly owned / family-shared games keep

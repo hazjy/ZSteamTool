@@ -12,7 +12,7 @@ ZSteamTool 按 GNU General Public License v3.0 分发，全文见 [`LICENSE`](LI
 | toml++ | https://github.com/marzer/tomlplusplus | MIT | 配置文件解析 |
 | Lua | https://www.lua.org/ | MIT | Lua 配置执行 |
 | Protocol Buffers | https://github.com/protocolbuffers/protobuf | BSD-3-Clause | Steam 报文编解码 |
-| CloudRedirect（可选） | https://github.com/hazjy/CloudRedirect | MIT | 云存档重定向；不随仓库分发，仅用户自备 DLL 时加载 |
+| CloudRedirect（可选） | https://github.com/hazjy/cloud-redirect | MIT | 云存档重定向；不随仓库分发，仅用户自备 DLL 时加载 |
 
 代码来源三项的 `LICENSE` 与本仓库为同一份 GPL-3.0 文本。第三方库在构建期由 CMake 拉取，不随源码分发。
 

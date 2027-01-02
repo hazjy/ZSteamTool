@@ -116,7 +116,7 @@ setETicket(1361510, "...")
 
 ### 可选外部组件
 - **CloudRedirect**：云存档重定向的可选外部组件，候选仓库：
-  - <https://github.com/hazjy/CloudRedirect>（fork）
+  - <https://github.com/hazjy/cloud-redirect>
   - <https://github.com/huanyuejue/CloudRedirect>
 - 内核与 OSTGUI 均不附带 `cloud_redirect.dll`；启用 `[cloud]` 时需自备 DLL，默认加载 `<Steam>\cloud_redirect.dll`，可用 `[cloud] library` 指定绝对路径或相对 Steam 根目录的路径
 
